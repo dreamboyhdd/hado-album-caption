@@ -1968,21 +1968,110 @@ body.is-resizing-row * {
   overflow: hidden;
 }
 
-.list-input-area {
+.list-input-box {
+  --gutter-w: 26px;
+  position: relative;
   width: 100%;
   flex: 1;
   min-height: 44px;
-  resize: none;
-  padding: 7px 8px;
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 12px;
-  line-height: 1.45;
+  overflow: hidden;
+  transition: border-color 0.14s ease;
 }
 
-.list-input-area:focus {
+.list-input-box::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--gutter-w);
+  background: rgba(255, 255, 255, 0.025);
+  border-right: 1px solid var(--border-subtle);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.list-input-box:focus-within {
   border-color: var(--accent);
+}
+
+.list-input-backdrop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  padding: 6px 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.list-input-line {
+  display: flex;
+  align-items: flex-start;
+}
+
+.list-input-ln {
+  width: var(--gutter-w);
+  flex-shrink: 0;
+  height: 18px;
+  line-height: 18px;
+  padding-right: 5px;
+  text-align: right;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.list-input-ln.is-used {
+  color: #86efac;
+}
+
+.list-input-ghost {
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px 0 6px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  tab-size: 4;
+  color: transparent;
+  visibility: hidden;
+}
+
+.list-input-area {
+  display: block;
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  padding: 6px 8px 6px calc(var(--gutter-w) + 6px);
+  background: transparent;
+  border: none;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  tab-size: 4;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.list-input-area:focus,
+.list-input-area:focus-visible {
   outline: none;
 }
 

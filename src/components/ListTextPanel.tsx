@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ClipboardPaste,
@@ -80,6 +80,8 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
   const [reorderTarget, setReorderTarget] = useState<{ index: number; pos: 'before' | 'after' } | null>(null);
   const [isSplitting, setIsSplitting] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const newTagInputRef = useRef<HTMLInputElement>(null);
   const editTagInputRef = useRef<HTMLInputElement>(null);
@@ -180,6 +182,37 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
     () => items.reduce((acc, it) => acc + (usedTextMap.has(it.text) ? 1 : 0), 0),
     [items, usedTextMap]
   );
+
+  const rawLines = useMemo(() => {
+    if (!rawListText) return [];
+    let count = 0;
+    return rawListText.split(/\r?\n/).map((raw) => {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        return { raw, index: null as number | null, isUsed: false };
+      }
+      count += 1;
+      return { raw, index: count, isUsed: usedTextMap.has(trimmed) };
+    });
+  }, [rawListText, usedTextMap]);
+
+  const gutterWidth = items.length >= 1000 ? 38 : items.length >= 100 ? 32 : 26;
+
+  useLayoutEffect(() => {
+    const ta = textareaRef.current;
+    const bd = backdropRef.current;
+    if (!ta || !bd) return;
+
+    const sync = () => {
+      bd.style.width = `${ta.clientWidth}px`;
+      bd.scrollTop = ta.scrollTop;
+    };
+
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(ta);
+    return () => ro.disconnect();
+  }, [rawListText, inputHeight, width]);
 
   const visibleItems = useMemo(() => {
     const base = hideUsed ? items.filter((it) => !usedTextMap.has(it.text)) : items;
@@ -352,13 +385,34 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
 
       {/* Multi-line input box to paste/edit list text */}
       <div className="list-input-wrap" style={{ height: inputHeight }}>
-        <textarea
-          className="list-input-area"
-          spellCheck={false}
-          value={rawListText}
-          onChange={(e) => onRawListTextChange(e.target.value)}
-          placeholder={'Nhập hoặc dán list text\n(mỗi dòng 1 câu caption)...'}
-        />
+        <div
+          className="list-input-box"
+          style={{ '--gutter-w': `${gutterWidth}px` } as React.CSSProperties}
+        >
+          <div className="list-input-backdrop" ref={backdropRef} aria-hidden="true">
+            {rawLines.map((line, idx) => (
+              <div key={idx} className="list-input-line">
+                <span className={`list-input-ln ${line.isUsed ? 'is-used' : ''}`}>
+                  {line.index !== null ? String(line.index).padStart(2, '0') : ''}
+                </span>
+                <span className="list-input-ghost">{line.raw || '\u200b'}</span>
+              </div>
+            ))}
+          </div>
+          <textarea
+            ref={textareaRef}
+            className="list-input-area"
+            spellCheck={false}
+            value={rawListText}
+            onChange={(e) => onRawListTextChange(e.target.value)}
+            onScroll={(e) => {
+              if (backdropRef.current) {
+                backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+              }
+            }}
+            placeholder={'Nhập hoặc dán list text\n(mỗi dòng 1 câu caption)...'}
+          />
+        </div>
         <div className="list-input-meta">
           <span>
             Đã dùng: <strong style={{ color: 'var(--text-primary)' }}>{usedCount}</strong>/{items.length}

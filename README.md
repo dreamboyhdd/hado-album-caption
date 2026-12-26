@@ -89,7 +89,8 @@ File thành phẩm sẽ nằm trong thư mục `release/`.
 
 ### Cách phát hành phiên bản mới (tự build trên GitHub Actions)
 1. Nâng `version` trong `package.json` theo quy tắc SemVer bên dưới (vd: `1.2.1` hoặc `1.3.0`).
-2. Commit, tạo tag trùng với `version` và đẩy lên GitHub:
+2. Cập nhật ghi chú tính năng mới / sửa lỗi trong [CHANGELOG.md](CHANGELOG.md): chuyển các mục từ `## [Unreleased]` sang `## [X.Y.Z] - YYYY-MM-DD` (khớp với `version` trong `package.json`).
+3. Commit, tạo tag trùng với `version` và đẩy lên GitHub:
 ```powershell
 git add -A
 git commit -m "Release v1.2.1"
@@ -97,7 +98,7 @@ git tag v1.2.1
 git push origin main
 git push origin v1.2.1
 ```
-3. GitHub Actions (`.github/workflows/release.yml`) sẽ tự build bộ cài NSIS `.exe` + `latest.yml` + `.blockmap` và đăng lên **GitHub Releases**. Mọi máy đang cài bản cũ sẽ tự nhận được bản cập nhật.
+4. GitHub Actions (`.github/workflows/release.yml`) sẽ tự build bộ cài NSIS `.exe` + `latest.yml` + `.blockmap`, tự lấy ghi chú từ `CHANGELOG.md` (hoặc tự tạo từ lịch sử commit nếu chưa ghi) để điền vào **Release notes**, và đăng lên **GitHub Releases**. Mọi máy đang cài bản cũ sẽ tự nhận được bản cập nhật.
 
 ## Quy tắc nâng phiên bản khi build `.exe` (SemVer `MAJOR.MINOR.PATCH`)
 - **`PATCH` (`1.1.x`):** sửa lỗi nhỏ, tinh chỉnh màu sắc/khoảng cách/phím tắt.

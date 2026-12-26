@@ -1,0 +1,1268 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  FolderOpen,
+  ImagePlus,
+  RotateCw,
+  Upload,
+} from 'lucide-react';
+import { AlbumImageInfo, AppSettings, ImageCrop, ImageEditState, ImageTransform, TextLayer } from '../types';
+import {
+  buildAlbumImageUrl,
+  hitTestLayer,
+  LayerMetrics,
+  renderLayersToContext,
+} from '../utils/canvasRenderer';
+import {
+  DEFAULT_TRANSFORM,
+  getOutputDimensions,
+  normalizeCrop,
+  renderTransformedPhoto,
+} from '../utils/imageTransform';
+import { clamp } from '../utils/defaults';
+import { DRAG_TEXT_MIME } from './ListTextPanel';
+
+interface CanvasStageProps {
+  currentImage: AlbumImageInfo | null;
+  prevImage: AlbumImageInfo | null;
+  nextImage: AlbumImageInfo | null;
+  prevImageVersion: number;
+  nextImageVersion: number;
+  editState: ImageEditState | null;
+  currentIndex: number;
+  totalImages: number;
+  selectedLayerId: string | null;
+  settings: AppSettings;
+  zoom: number; // multiplier relative to Fit-to-View (1 = exact Fit!)
+  isInlineEditing: boolean;
+  isCropMode: boolean;
+  cropAspectRatio: number | null;
+  onUpdateCropLive: (crop: ImageCrop) => void;
+  onCommitCropHistory: () => void;
+  onZoomChange: (nextZoom: number) => void;
+  onSelectLayer: (id: string | null) => void;
+  onUpdateLayerLive: (id: string, patch: Partial<TextLayer>) => void;
+  onCommitHistory: (beforeLayers?: TextLayer[], label?: string) => void;
+  onStartInlineEdit: (id: string) => void;
+  onEndInlineEdit: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onOpenAlbum: () => void;
+  onImageDimensions: (id: string, width: number, height: number) => void;
+  onDropFiles: (files: FileList) => void;
+  onDropTextFromList: (text: string, x: number, y: number) => void;
+}
+
+type DragState =
+  | {
+      mode: 'move';
+      layerId: string;
+      startClientX: number;
+      startClientY: number;
+      origX: number;
+      origY: number;
+      beforeLayers: TextLayer[];
+    }
+  | {
+      mode: 'resize';
+      layerId: string;
+      centerX: number;
+      centerY: number;
+      startDist: number;
+      origFontSizeRatio: number;
+      beforeLayers: TextLayer[];
+    }
+  | {
+      mode: 'rotate';
+      layerId: string;
+      centerX: number;
+      centerY: number;
+      beforeLayers: TextLayer[];
+    }
+  | {
+      mode: 'pan';
+      startClientX: number;
+      startClientY: number;
+      origPanX: number;
+      origPanY: number;
+    }
+  | {
+      mode: 'swipe';
+      startClientX: number;
+      startClientY: number;
+      moved: boolean;
+    }
+  | {
+      mode: 'crop-move' | 'crop-resize';
+      handle: string;
+      startClientX: number;
+      startClientY: number;
+      origCrop: ImageCrop;
+    };
+
+export const CanvasStage: React.FC<CanvasStageProps> = ({
+  currentImage,
+  prevImage,
+  nextImage,
+  prevImageVersion,
+  nextImageVersion,
+  editState,
+  currentIndex,
+  totalImages,
+  selectedLayerId,
+  settings,
+  zoom,
+  isInlineEditing,
+  isCropMode,
+  cropAspectRatio,
+  onUpdateCropLive,
+  onCommitCropHistory,
+  onZoomChange,
+  onSelectLayer,
+  onUpdateLayerLive,
+  onCommitHistory,
+  onStartInlineEdit,
+  onEndInlineEdit,
+  onPrev,
+  onNext,
+  onOpenAlbum,
+  onImageDimensions,
+  onDropFiles,
+  onDropTextFromList,
+}) => {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const inlineRef = useRef<HTMLTextAreaElement>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const metricsRef = useRef<LayerMetrics[]>([]);
+
+  const [viewportSize, setViewportSize] = useState({ w: 900, h: 600 });
+  const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
+  const [imgLoadedKey, setImgLoadedKey] = useState<string>('');
+  const [imgError, setImgError] = useState<string | null>(null);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const [activeMetrics, setActiveMetrics] = useState<LayerMetrics | null>(null);
+  const [snapGuide, setSnapGuide] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
+  const [rotatingAngle, setRotatingAngle] = useState<number | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [cursorMode, setCursorMode] = useState<'default' | 'grab' | 'grabbing' | 'move'>('grab');
+  const [swipeDx, setSwipeDx] = useState(0);
+  const [swipeAnimating, setSwipeAnimating] = useState(false);
+  const [dropTextPreview, setDropTextPreview] = useState<{
+    x: number;
+    y: number;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+
+  const dragRef = useRef<DragState | null>(null);
+  const layers = editState?.layers ?? [];
+  const adjustments = editState?.adjustments ?? null;
+  const transform: ImageTransform = editState?.transform ?? DEFAULT_TRANSFORM;
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
+  const adjustmentsRef = useRef(adjustments);
+  adjustmentsRef.current = adjustments;
+  const transformRef = useRef(transform);
+  transformRef.current = transform;
+
+  // Observe viewport size (re-attach whenever currentImage toggles between welcome & editor)
+  const hasImage = Boolean(currentImage);
+  useEffect(() => {
+    if (!hasImage) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ w: Math.max(100, rect.width), h: Math.max(100, rect.height) });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        setViewportSize({ w: Math.max(100, rect.width), h: Math.max(100, rect.height) });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasImage]);
+
+  // Reset pan when changing image or snapping back to Fit (100%)
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+  }, [currentImage?.id]);
+
+  useEffect(() => {
+    if (Math.abs(zoom - 1) < 0.01) {
+      setPan({ x: 0, y: 0 });
+    }
+  }, [zoom]);
+
+  // Load current image using decoded in-memory LRU cache so switching photos has ZERO flash!
+  const imageKey = currentImage
+    ? `${currentImage.id}|${editState?.fileVersion ?? 1}|${editState?.hasSessionBackup ? 1 : 0}`
+    : '';
+  const currentLoadUrl = currentImage
+    ? buildAlbumImageUrl(
+        currentImage.filePath,
+        editState?.fileVersion ?? 1,
+        Boolean(editState?.hasSessionBackup)
+      )
+    : '';
+
+  const putInImageCache = useCallback((url: string, img: HTMLImageElement) => {
+    const cache = imgCacheRef.current;
+    cache.delete(url);
+    cache.set(url, img);
+    if (cache.size > 14) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey) cache.delete(oldestKey);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!currentImage || !currentLoadUrl) {
+      imgRef.current = null;
+      setImgSize(null);
+      setImgLoadedKey('');
+      setImgError(null);
+      return;
+    }
+
+    // Fast path: already decoded in cache -> swap SYNCHRONOUSLY before browser paints (zero flicker!)
+    const cached = imgCacheRef.current.get(currentLoadUrl);
+    if (cached && cached.complete && cached.naturalWidth > 0) {
+      imgRef.current = cached;
+      const w = cached.naturalWidth;
+      const h = cached.naturalHeight;
+      setImgSize({ w, h });
+      setImgLoadedKey(imageKey);
+      setImgError(null);
+      onImageDimensions(currentImage.id, w, h);
+      return;
+    }
+
+    let cancelled = false;
+    setImgError(null);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+    img.src = currentLoadUrl;
+
+    const finalize = () => {
+      if (cancelled) return;
+      if (!img.naturalWidth || !img.naturalHeight) {
+        setImgError('Không tải được ảnh này.');
+        return;
+      }
+      putInImageCache(currentLoadUrl, img);
+      imgRef.current = img;
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      setImgSize({ w, h });
+      setImgLoadedKey(imageKey);
+      onImageDimensions(currentImage.id, w, h);
+    };
+
+    if (typeof img.decode === 'function') {
+      img
+        .decode()
+        .then(finalize)
+        .catch(() => {
+          if (img.complete && img.naturalWidth > 0) finalize();
+          else if (!cancelled) {
+            imgRef.current = null;
+            setImgError('Không tải được ảnh này.');
+          }
+        });
+    } else {
+      img.onload = finalize;
+      img.onerror = () => {
+        if (cancelled) return;
+        imgRef.current = null;
+        setImgError('Không tải được ảnh này.');
+      };
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentImage?.id, currentLoadUrl, imageKey, putInImageCache]);
+
+  // Track Spacebar for panning
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+          e.preventDefault();
+          setSpaceHeld(true);
+        }
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpaceHeld(false);
+      }
+    };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+    };
+  }, []);
+
+  // Display dimensions reflect rotation/straighten, and crop when NOT in crop mode
+  const displayDims = imgSize
+    ? getOutputDimensions(imgSize.w, imgSize.h, transform, !isCropMode)
+    : null;
+
+  // Compute effective display scale: zoom === 1 ALWAYS fits photo cleanly to viewport width or height,
+  // preserving exact aspect ratio!
+  const fitScale = displayDims
+    ? clamp(
+        Math.min((viewportSize.w - 16) / displayDims.width, (viewportSize.h - 20) / displayDims.height),
+        0.04,
+        4
+      )
+    : 1;
+  const effectiveScale = fitScale * clamp(zoom, 0.35, 5);
+  const surfaceW = displayDims ? displayDims.width * effectiveScale : 0;
+  const surfaceH = displayDims ? displayDims.height * effectiveScale : 0;
+
+  // Render photo + transform + color adjustments + text layers on DPR-aware Canvas 2D
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    const img = imgRef.current;
+    if (!canvas || !img || !imgSize || !displayDims || surfaceW <= 0 || surfaceH <= 0) return;
+
+    // Never draw the PREVIOUS image with the NEW image's layers/crop while async load is pending!
+    if (imgLoadedKey !== imageKey) {
+      return;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const backingW = Math.max(1, Math.round(surfaceW * dpr));
+    const backingH = Math.max(1, Math.round(surfaceH * dpr));
+    if (canvas.width !== backingW || canvas.height !== backingH) {
+      canvas.width = backingW;
+      canvas.height = backingH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, backingW, backingH);
+
+    // Draw scaled using exact output coordinates for 100% WYSIWYG parity
+    ctx.setTransform(effectiveScale * dpr, 0, 0, effectiveScale * dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    renderTransformedPhoto(
+      ctx,
+      img,
+      imgSize.w,
+      imgSize.h,
+      transform,
+      adjustments,
+      !isCropMode
+    );
+
+    if (!isCropMode) {
+      const allMetrics = renderLayersToContext(ctx, layers, displayDims.width, displayDims.height);
+      metricsRef.current = allMetrics;
+
+      const sel = selectedLayerId
+        ? allMetrics.find((m) => m.id === selectedLayerId) ?? null
+        : null;
+      setActiveMetrics(sel);
+    } else {
+      metricsRef.current = [];
+      setActiveMetrics(null);
+    }
+  }, [
+    imgSize,
+    imgLoadedKey,
+    displayDims?.width,
+    displayDims?.height,
+    surfaceW,
+    surfaceH,
+    effectiveScale,
+    layers,
+    adjustments,
+    transform,
+    isCropMode,
+    selectedLayerId,
+  ]);
+
+  // Re-render when custom fonts finish loading
+  useEffect(() => {
+    if (!document.fonts) return;
+    let alive = true;
+    const onLoad = () => {
+      if (!alive) return;
+      const canvas = canvasRef.current;
+      const img = imgRef.current;
+      if (!canvas || !img || !imgSize) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(effectiveScale * dpr, 0, 0, effectiveScale * dpr, 0, 0);
+      const { outW, outH } = renderTransformedPhoto(
+        ctx,
+        img,
+        imgSize.w,
+        imgSize.h,
+        transformRef.current,
+        adjustmentsRef.current,
+        !isCropMode
+      );
+      if (!isCropMode) {
+        const allMetrics = renderLayersToContext(ctx, layersRef.current, outW, outH);
+        metricsRef.current = allMetrics;
+        const sel = selectedLayerId
+          ? allMetrics.find((m) => m.id === selectedLayerId) ?? null
+          : null;
+        setActiveMetrics(sel);
+      }
+    };
+    document.fonts.addEventListener('loadingdone', onLoad);
+    return () => {
+      alive = false;
+      document.fonts.removeEventListener('loadingdone', onLoad);
+    };
+  }, [imgSize, effectiveScale, selectedLayerId]);
+
+  // Focus inline text editor and place caret at the far right (end) without selecting all text
+  useEffect(() => {
+    if (isInlineEditing && inlineRef.current) {
+      const el = inlineRef.current;
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    }
+  }, [isInlineEditing, selectedLayerId]);
+
+  const prevImageUrl = prevImage ? buildAlbumImageUrl(prevImage.filePath, prevImageVersion, false) : null;
+  const nextImageUrl = nextImage ? buildAlbumImageUrl(nextImage.filePath, nextImageVersion, false) : null;
+  const swipeCommitTimerRef = useRef<number | null>(null);
+  const viewportWidth = viewportSize.w;
+
+  useEffect(() => {
+    return () => {
+      if (swipeCommitTimerRef.current) window.clearTimeout(swipeCommitTimerRef.current);
+      document.body.classList.remove('is-swiping-photo', 'is-moving-layer');
+    };
+  }, []);
+
+    // Reset swipe translation cleanly when active photo changes (synchronous before paint!)
+  useLayoutEffect(() => {
+    setSwipeAnimating(false);
+    setSwipeDx(0);
+  }, [currentImage?.id]);
+
+  // Preload & pre-decode adjacent photos directly into imgCacheRef for instant zero-flash transitions
+  useEffect(() => {
+    const preload = (url: string | null) => {
+      if (!url || imgCacheRef.current.has(url)) return;
+      const im = new Image();
+      im.crossOrigin = 'anonymous';
+      im.decoding = 'async';
+      im.src = url;
+      if (typeof im.decode === 'function') {
+        im.decode()
+          .then(() => putInImageCache(url, im))
+          .catch(() => {});
+      } else {
+        im.onload = () => putInImageCache(url, im);
+      }
+    };
+    preload(nextImageUrl);
+    preload(prevImageUrl);
+  }, [prevImageUrl, nextImageUrl, putInImageCache]);
+
+  // Global pointer move/up handlers for drag, resize, rotate, pan, swipe
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || !imgSize) return;
+
+      if (drag.mode === 'pan') {
+        setPan({
+          x: drag.origPanX + (e.clientX - drag.startClientX),
+          y: drag.origPanY + (e.clientY - drag.startClientY),
+        });
+        return;
+      }
+
+      if (drag.mode === 'crop-move' && surfaceW > 0 && surfaceH > 0) {
+        const dx = (e.clientX - drag.startClientX) / surfaceW;
+        const dy = (e.clientY - drag.startClientY) / surfaceH;
+        const nx = clamp(drag.origCrop.x + dx, 0, 1 - drag.origCrop.w);
+        const ny = clamp(drag.origCrop.y + dy, 0, 1 - drag.origCrop.h);
+        onUpdateCropLive({ ...drag.origCrop, x: nx, y: ny });
+        return;
+      }
+
+      if (drag.mode === 'crop-resize' && surfaceW > 0 && surfaceH > 0 && displayDims) {
+        const dx = (e.clientX - drag.startClientX) / surfaceW;
+        const dy = (e.clientY - drag.startClientY) / surfaceH;
+        let { x, y, w, h } = drag.origCrop;
+        const hName = drag.handle;
+        const minSize = 0.08;
+
+        if (hName.includes('e')) w = clamp(drag.origCrop.w + dx, minSize, 1 - x);
+        if (hName.includes('s')) h = clamp(drag.origCrop.h + dy, minSize, 1 - y);
+        if (hName.includes('w')) {
+          const right = drag.origCrop.x + drag.origCrop.w;
+          const nextX = clamp(drag.origCrop.x + dx, 0, right - minSize);
+          w = right - nextX;
+          x = nextX;
+        }
+        if (hName.includes('n')) {
+          const bottom = drag.origCrop.y + drag.origCrop.h;
+          const nextY = clamp(drag.origCrop.y + dy, 0, bottom - minSize);
+          h = bottom - nextY;
+          y = nextY;
+        }
+
+        // Maintain locked aspect ratio when selected
+        if (cropAspectRatio && cropAspectRatio > 0) {
+          const imgRatio = displayDims.width / displayDims.height;
+          const desiredNormRatio = cropAspectRatio / imgRatio; // w/h in normalized space
+          if (hName === 'n' || hName === 's') {
+            w = clamp(h * desiredNormRatio, minSize, 1);
+            x = clamp(drag.origCrop.x + (drag.origCrop.w - w) / 2, 0, 1 - w);
+          } else {
+            const targetH = w / desiredNormRatio;
+            if (targetH <= 1 - y && targetH >= minSize) {
+              h = targetH;
+              if (hName.includes('n')) y = clamp(drag.origCrop.y + drag.origCrop.h - h, 0, 1 - h);
+            } else {
+              h = clamp(targetH, minSize, 1 - y);
+              w = clamp(h * desiredNormRatio, minSize, 1 - x);
+            }
+          }
+        }
+
+        onUpdateCropLive(normalizeCrop({ x, y, w, h }));
+        return;
+      }
+
+      if (drag.mode === 'swipe') {
+        const dx = e.clientX - drag.startClientX;
+        if (Math.abs(dx) > 5) drag.moved = true;
+        if (drag.moved) {
+          // Soft rubber-band resistance at the first/last photo of the album
+          const atStart = currentIndex <= 0 && dx > 0;
+          const atEnd = currentIndex >= totalImages - 1 && dx < 0;
+          const damped = atStart || atEnd ? dx * 0.22 : dx;
+          setSwipeAnimating(false);
+          setSwipeDx(clamp(damped, -viewportWidth, viewportWidth));
+        }
+        return;
+      }
+
+      if (drag.mode === 'move') {
+        const dxImg = (e.clientX - drag.startClientX) / effectiveScale;
+        const dyImg = (e.clientY - drag.startClientY) / effectiveScale;
+        let nextX = clamp(drag.origX + dxImg / imgSize.w, 0.02, 0.98);
+        let nextY = clamp(drag.origY + dyImg / imgSize.h, 0.02, 0.98);
+
+        let snapV = false;
+        let snapH = false;
+        if (settings.showSnapGuides && !e.shiftKey) {
+          if (Math.abs(nextX - 0.5) < 0.012) {
+            nextX = 0.5;
+            snapV = true;
+          }
+          if (Math.abs(nextY - 0.5) < 0.012) {
+            nextY = 0.5;
+            snapH = true;
+          }
+        }
+        setSnapGuide({ v: snapV, h: snapH });
+        onUpdateLayerLive(drag.layerId, { x: nextX, y: nextY });
+        return;
+      }
+
+      if (drag.mode === 'resize') {
+        const dist = Math.hypot(e.clientX - drag.centerX, e.clientY - drag.centerY);
+        if (drag.startDist > 5) {
+          const nextRatio = clamp(drag.origFontSizeRatio * (dist / drag.startDist), 0.012, 0.35);
+          onUpdateLayerLive(drag.layerId, { fontSizeRatio: nextRatio });
+        }
+        return;
+      }
+
+      if (drag.mode === 'rotate') {
+        let deg = (Math.atan2(e.clientY - drag.centerY, e.clientX - drag.centerX) * 180) / Math.PI + 90;
+        if (deg > 180) deg -= 360;
+        if (deg < -180) deg += 360;
+        if (e.shiftKey) {
+          deg = Math.round(deg / 15) * 15;
+        } else {
+          for (const snap of [0, 90, -90, 180, -180]) {
+            if (Math.abs(deg - snap) < 3) {
+              deg = snap === -180 ? 180 : snap;
+              break;
+            }
+          }
+        }
+        const rounded = Math.round(deg * 10) / 10;
+        setRotatingAngle(rounded);
+        onUpdateLayerLive(drag.layerId, { rotation: rounded });
+      }
+    };
+
+    const onUp = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      dragRef.current = null;
+      setIsPanning(false);
+      setCursorMode('grab');
+      document.body.classList.remove('is-swiping-photo', 'is-moving-layer');
+      setSnapGuide({ v: false, h: false });
+      setRotatingAngle(null);
+      if (drag.mode === 'crop-move' && surfaceW > 0 && surfaceH > 0) {
+        const dx = (e.clientX - drag.startClientX) / surfaceW;
+        const dy = (e.clientY - drag.startClientY) / surfaceH;
+        const nx = clamp(drag.origCrop.x + dx, 0, 1 - drag.origCrop.w);
+        const ny = clamp(drag.origCrop.y + dy, 0, 1 - drag.origCrop.h);
+        onUpdateCropLive({ ...drag.origCrop, x: nx, y: ny });
+        return;
+      }
+
+      if (drag.mode === 'crop-resize' && surfaceW > 0 && surfaceH > 0 && displayDims) {
+        const dx = (e.clientX - drag.startClientX) / surfaceW;
+        const dy = (e.clientY - drag.startClientY) / surfaceH;
+        let { x, y, w, h } = drag.origCrop;
+        const hName = drag.handle;
+        const minSize = 0.08;
+
+        if (hName.includes('e')) w = clamp(drag.origCrop.w + dx, minSize, 1 - x);
+        if (hName.includes('s')) h = clamp(drag.origCrop.h + dy, minSize, 1 - y);
+        if (hName.includes('w')) {
+          const right = drag.origCrop.x + drag.origCrop.w;
+          const nextX = clamp(drag.origCrop.x + dx, 0, right - minSize);
+          w = right - nextX;
+          x = nextX;
+        }
+        if (hName.includes('n')) {
+          const bottom = drag.origCrop.y + drag.origCrop.h;
+          const nextY = clamp(drag.origCrop.y + dy, 0, bottom - minSize);
+          h = bottom - nextY;
+          y = nextY;
+        }
+
+        // Maintain locked aspect ratio when selected
+        if (cropAspectRatio && cropAspectRatio > 0) {
+          const imgRatio = displayDims.width / displayDims.height;
+          const desiredNormRatio = cropAspectRatio / imgRatio; // w/h in normalized space
+          if (hName === 'n' || hName === 's') {
+            w = clamp(h * desiredNormRatio, minSize, 1);
+            x = clamp(drag.origCrop.x + (drag.origCrop.w - w) / 2, 0, 1 - w);
+          } else {
+            const targetH = w / desiredNormRatio;
+            if (targetH <= 1 - y && targetH >= minSize) {
+              h = targetH;
+              if (hName.includes('n')) y = clamp(drag.origCrop.y + drag.origCrop.h - h, 0, 1 - h);
+            } else {
+              h = clamp(targetH, minSize, 1 - y);
+              w = clamp(h * desiredNormRatio, minSize, 1 - x);
+            }
+          }
+        }
+
+        onUpdateCropLive(normalizeCrop({ x, y, w, h }));
+        return;
+      }
+
+      if (drag.mode === 'swipe') {
+        const dx = e.clientX - drag.startClientX;
+        const threshold = Math.min(110, Math.max(68, viewportWidth * 0.12));
+        if (dx <= -threshold && currentIndex < totalImages - 1) {
+          setSwipeAnimating(true);
+          setSwipeDx(-viewportWidth);
+          if (swipeCommitTimerRef.current) window.clearTimeout(swipeCommitTimerRef.current);
+          swipeCommitTimerRef.current = window.setTimeout(() => {
+            swipeCommitTimerRef.current = null;
+            onNext();
+          }, 210);
+        } else if (dx >= threshold && currentIndex > 0) {
+          setSwipeAnimating(true);
+          setSwipeDx(viewportWidth);
+          if (swipeCommitTimerRef.current) window.clearTimeout(swipeCommitTimerRef.current);
+          swipeCommitTimerRef.current = window.setTimeout(() => {
+            swipeCommitTimerRef.current = null;
+            onPrev();
+          }, 210);
+        } else {
+          setSwipeAnimating(true);
+          setSwipeDx(0);
+          if (!drag.moved) onSelectLayer(null);
+        }
+        return;
+      }
+      if (drag.mode === 'crop-move' || drag.mode === 'crop-resize') {
+        onCommitCropHistory();
+        return;
+      }
+      if (drag.mode === 'move' || drag.mode === 'resize' || drag.mode === 'rotate') {
+        const dragLabel =
+          drag.mode === 'move'
+            ? 'Di chuyển vị trí chữ'
+            : drag.mode === 'resize'
+              ? 'Đổi kích thước chữ'
+              : 'Xoay góc chữ';
+        onCommitHistory(drag.beforeLayers, dragLabel);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [
+    imgSize,
+    displayDims,
+    surfaceW,
+    surfaceH,
+    cropAspectRatio,
+    effectiveScale,
+    viewportWidth,
+    settings.showSnapGuides,
+    currentIndex,
+    totalImages,
+    onPrev,
+    onNext,
+    onSelectLayer,
+    onUpdateLayerLive,
+    onUpdateCropLive,
+    onCommitCropHistory,
+    onCommitHistory,
+  ]);
+
+  const toImagePoint = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      if (!rect || !imgSize) return null;
+      return {
+        x: (clientX - rect.left) / effectiveScale,
+        y: (clientY - rect.top) / effectiveScale,
+      };
+    },
+    [imgSize, effectiveScale]
+  );
+
+  const handleViewportPointerMoveHover = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current || !imgSize || spaceHeld) return;
+    const pt = toImagePoint(e.clientX, e.clientY);
+    if (!pt) {
+      setCursorMode('grab');
+      return;
+    }
+    const hit = hitTestLayer(metricsRef.current, pt.x, pt.y);
+    setCursorMode(hit ? 'move' : 'grab');
+  };
+
+  const startCropDrag = (mode: 'crop-move' | 'crop-resize', handle: string, e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    dragRef.current = {
+      mode,
+      handle,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origCrop: { ...transform.crop },
+    };
+  };
+
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!imgSize) return;
+    if (e.button === 1 || (e.button === 0 && spaceHeld)) {
+      e.preventDefault();
+      setIsPanning(true);
+      setCursorMode('grabbing');
+      document.body.classList.add('is-swiping-photo');
+      dragRef.current = {
+        mode: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanX: pan.x,
+        origPanY: pan.y,
+      };
+      return;
+    }
+
+    if (e.button !== 0) return;
+    if (isCropMode) return;
+    if (isInlineEditing) {
+      onEndInlineEdit();
+    }
+
+    const pt = toImagePoint(e.clientX, e.clientY);
+    if (!pt) {
+      onSelectLayer(null);
+      return;
+    }
+
+    const hit = hitTestLayer(metricsRef.current, pt.x, pt.y);
+    if (hit) {
+      const targetLayer = layers.find((l) => l.id === hit.id);
+      if (!targetLayer) return;
+      onSelectLayer(hit.id);
+      setCursorMode('grabbing');
+      document.body.classList.add('is-moving-layer');
+      const beforeLayers = layers.map((l) => ({
+        ...l,
+        stroke: { ...l.stroke },
+        shadow: { ...l.shadow },
+        background: { ...l.background },
+      }));
+      dragRef.current = {
+        mode: 'move',
+        layerId: hit.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: targetLayer.x,
+        origY: targetLayer.y,
+        beforeLayers,
+      };
+    } else {
+      // Clicking & dragging empty photo area swipes left/right to previous/next image!
+      setCursorMode('grabbing');
+      document.body.classList.add('is-swiping-photo');
+      dragRef.current = {
+        mode: 'swipe',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        moved: false,
+      };
+    }
+  };
+
+  const handleViewportDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!imgSize) return;
+    const pt = toImagePoint(e.clientX, e.clientY);
+    if (!pt) return;
+    const hit = hitTestLayer(metricsRef.current, pt.x, pt.y);
+    if (hit) {
+      onSelectLayer(hit.id);
+      onStartInlineEdit(hit.id);
+    }
+  };
+
+  const startResize = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (!activeMetrics || !selectedLayerId) return;
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    const layer = layers.find((l) => l.id === selectedLayerId);
+    if (!rect || !layer) return;
+    const cx = rect.left + activeMetrics.cx * effectiveScale;
+    const cy = rect.top + activeMetrics.cy * effectiveScale;
+    const beforeLayers = layers.map((l) => ({
+      ...l,
+      stroke: { ...l.stroke },
+      shadow: { ...l.shadow },
+      background: { ...l.background },
+    }));
+    dragRef.current = {
+      mode: 'resize',
+      layerId: selectedLayerId,
+      centerX: cx,
+      centerY: cy,
+      startDist: Math.hypot(e.clientX - cx, e.clientY - cy),
+      origFontSizeRatio: layer.fontSizeRatio,
+      beforeLayers,
+    };
+  };
+
+  const startRotate = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (!activeMetrics || !selectedLayerId) return;
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const cx = rect.left + activeMetrics.cx * effectiveScale;
+    const cy = rect.top + activeMetrics.cy * effectiveScale;
+    const beforeLayers = layers.map((l) => ({
+      ...l,
+      stroke: { ...l.stroke },
+      shadow: { ...l.shadow },
+      background: { ...l.background },
+    }));
+    dragRef.current = {
+      mode: 'rotate',
+      layerId: selectedLayerId,
+      centerX: cx,
+      centerY: cy,
+      beforeLayers,
+    };
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!imgSize) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const next = clamp(zoom * factor, 0.35, 5);
+      onZoomChange(Math.abs(next - 1) < 0.04 ? 1 : next);
+    }
+  };
+
+  const isTextDragEvent = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer.types).includes(DRAG_TEXT_MIME);
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (isTextDragEvent(e) && imgSize && surfaceRef.current) {
+      e.dataTransfer.dropEffect = 'copy';
+      if (isDragOver) setIsDragOver(false);
+      const rect = surfaceRef.current.getBoundingClientRect();
+      const nx = clamp((e.clientX - rect.left) / rect.width, 0.04, 0.96);
+      const ny = clamp((e.clientY - rect.top) / rect.height, 0.04, 0.96);
+      setDropTextPreview({
+        x: nx,
+        y: ny,
+        screenX: nx * surfaceW,
+        screenY: ny * surfaceH,
+      });
+      return;
+    }
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    setIsDragOver(false);
+    setDropTextPreview(null);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    const rawTextPayload = e.dataTransfer.getData(DRAG_TEXT_MIME);
+    if (rawTextPayload && imgSize && surfaceRef.current) {
+      setDropTextPreview(null);
+      try {
+        const parsed = JSON.parse(rawTextPayload) as { text?: string };
+        const text = (parsed.text ?? '').trim();
+        if (text) {
+          const rect = surfaceRef.current.getBoundingClientRect();
+          const nx = clamp((e.clientX - rect.left) / rect.width, 0.04, 0.96);
+          const ny = clamp((e.clientY - rect.top) / rect.height, 0.04, 0.96);
+          onDropTextFromList(text, nx, ny);
+        }
+      } catch {
+        // ignore malformed drag payload
+      }
+      return;
+    }
+    setDropTextPreview(null);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      onDropFiles(e.dataTransfer.files);
+    }
+  };
+
+  const selectedLayer = selectedLayerId
+    ? layers.find((l) => l.id === selectedLayerId) ?? null
+    : null;
+
+  // Empty welcome screen when no album open
+  if (!currentImage) {
+    return (
+      <div
+        className="canvas-stage"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <div className="welcome-screen">
+          <div className={`welcome-card ${isDragOver ? 'is-dragover' : ''}`}>
+            <div className="welcome-icon">
+              <ImagePlus size={30} />
+            </div>
+            <h1 className="welcome-title">Album Caption Studio</h1>
+            <p className="welcome-desc">
+              Mở thư mục album 50–100 ảnh để thêm chữ nhanh từng tấm,
+              kéo thả trực tiếp và lưu đè giữ nguyên độ phân giải gốc.
+            </p>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: 40, padding: '0 22px', fontSize: 13.5 }}
+                onClick={onOpenAlbum}
+              >
+                <FolderOpen size={17} />
+                Mở thư mục Album
+              </button>
+            </div>
+            <div style={{ marginTop: 12, fontSize: 12, color: 'var(--text-muted)' }}>
+              Hoặc kéo thả thư mục ảnh trực tiếp vào đây (JPG, PNG, WEBP)
+            </div>
+
+            <div className="welcome-tips">
+              <div className="welcome-tip">
+                <strong><span className="kbd">T</span> Thêm chữ nhanh</strong>
+                <span>Tự nhớ phông, màu, viền và vị trí cho ảnh sau.</span>
+              </div>
+              <div className="welcome-tip">
+                <strong><span className="kbd">Ctrl</span> + <span className="kbd">Enter</span></strong>
+                <span>Lưu trực tiếp ảnh hiện tại và nhảy sang ảnh kế tiếp.</span>
+              </div>
+              <div className="welcome-tip">
+                <strong>Giữ ảnh nét 100%</strong>
+                <span>Hỗ trợ khôi phục ảnh gốc bất kỳ lúc nào trong phiên.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="canvas-stage"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Main interactive viewport */}
+      <div
+        ref={viewportRef}
+        className={`canvas-viewport ${spaceHeld ? 'is-space-held' : ''} ${isPanning ? 'is-panning' : ''}`}
+        style={{ cursor: cursorMode === 'grabbing' ? 'grabbing' : cursorMode }}
+        onPointerMove={handleViewportPointerMoveHover}
+        onPointerDown={handleViewportPointerDown}
+        onDoubleClick={handleViewportDoubleClick}
+        onWheel={handleWheel}
+      >
+        {imgError ? (
+          <div style={{ color: '#fca5a5', textAlign: 'center', padding: 24 }}>
+            {imgError}
+          </div>
+        ) : (
+          imgSize && (
+            <div
+              className="swipe-track"
+              style={{
+                transform: `translateX(${swipeDx}px)`,
+                transition: swipeAnimating ? 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+              }}
+            >
+              {/* Adjacent Previous Photo sliding in from the left */}
+              {prevImageUrl && swipeDx > 0 && (
+                <div
+                  className="swipe-neighbor is-prev"
+                  style={{ width: viewportWidth, height: viewportSize.h }}
+                >
+                  <img src={prevImageUrl} alt="" className="swipe-neighbor-img" draggable={false} />
+                </div>
+              )}
+
+              <div
+                ref={surfaceRef}
+                className="stage-surface"
+                style={{
+                  width: surfaceW,
+                  height: surfaceH,
+                  transform: `translate(${pan.x}px, ${pan.y}px)`,
+                }}
+              >
+              <canvas ref={canvasRef} className="stage-canvas" />
+
+              {/* Snap-to-center guides */}
+              {snapGuide.v && <div className="snap-guide-v" style={{ left: '50%' }} />}
+              {snapGuide.h && <div className="snap-guide-h" style={{ top: '50%' }} />}
+
+              {/* Live crosshair indicator when dragging text from List Text */}
+              {dropTextPreview && (
+                <div
+                  className="drop-text-indicator"
+                  style={{
+                    left: dropTextPreview.screenX,
+                    top: dropTextPreview.screenY,
+                  }}
+                >
+                  <div className="drop-text-crosshair" />
+                  <span className="drop-text-badge">Thả chữ tại đây</span>
+                </div>
+              )}
+
+              {/* Interactive Windows Photos-style Crop Box Overlay */}
+              {isCropMode && (
+                <div className="crop-overlay-layer">
+                  <div
+                    className="crop-box"
+                    style={{
+                      left: `${transform.crop.x * 100}%`,
+                      top: `${transform.crop.y * 100}%`,
+                      width: `${transform.crop.w * 100}%`,
+                      height: `${transform.crop.h * 100}%`,
+                    }}
+                    onPointerDown={(e) => startCropDrag('crop-move', 'move', e)}
+                  >
+                    {/* Rule-of-thirds gridlines */}
+                    <div className="crop-grid-v" style={{ left: '33.333%' }} />
+                    <div className="crop-grid-v" style={{ left: '66.666%' }} />
+                    <div className="crop-grid-h" style={{ top: '33.333%' }} />
+                    <div className="crop-grid-h" style={{ top: '66.666%' }} />
+
+                    {/* 8 resize handles */}
+                    {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((h) => (
+                      <div
+                        key={h}
+                        className={`crop-handle ${h}`}
+                        onPointerDown={(e) => startCropDrag('crop-resize', h, e)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Active Selection Box + Handles */}
+              {!isCropMode && selectedLayer && selectedLayer.visible && activeMetrics && !isInlineEditing && (
+                <div
+                  className="overlay-box"
+                  style={{
+                    left: activeMetrics.cx * effectiveScale,
+                    top: activeMetrics.cy * effectiveScale,
+                    width: activeMetrics.width * effectiveScale,
+                    height: activeMetrics.height * effectiveScale,
+                    transform: `translate(-50%, -50%) rotate(${selectedLayer.rotation}deg)`,
+                  }}
+                >
+                  <div className="overlay-handle nw" onPointerDown={startResize} />
+                  <div className="overlay-handle ne" onPointerDown={startResize} />
+                  <div className="overlay-handle sw" onPointerDown={startResize} />
+                  <div className="overlay-handle se" onPointerDown={startResize} />
+
+                  <div className="overlay-rotate-stem" />
+                  <div
+                    className="overlay-rotate-handle"
+                    onPointerDown={startRotate}
+                    title="Kéo để xoay chữ (giữ Shift để xoay từng 15°)"
+                  >
+                    <RotateCw size={11} />
+                  </div>
+                  {rotatingAngle !== null && (
+                    <div className="angle-badge">{rotatingAngle.toFixed(0)}°</div>
+                  )}
+                </div>
+              )}
+
+              {/* True seamless WYSIWYG inline text editor (no popup box — edits directly over styled canvas text!) */}
+              {isInlineEditing && selectedLayer && activeMetrics && (
+                <textarea
+                  ref={inlineRef}
+                  className="inline-text-editor-seamless"
+                  spellCheck={false}
+                  wrap={selectedLayer.maxWidthRatio ? 'soft' : 'off'}
+                  style={{
+                    left: activeMetrics.cx * effectiveScale,
+                    top: activeMetrics.cy * effectiveScale,
+                    width: Math.max(
+                      60,
+                      (activeMetrics.textWidth +
+                        (selectedLayer.stroke.enabled
+                          ? (selectedLayer.stroke.width * activeMetrics.fontSize) / 100
+                          : 0)) *
+                        effectiveScale +
+                        6
+                    ),
+                    height: Math.max(
+                      activeMetrics.lineHeightPx * effectiveScale,
+                      (activeMetrics.textHeight +
+                        (selectedLayer.stroke.enabled
+                          ? (selectedLayer.stroke.width * activeMetrics.fontSize) / 100
+                          : 0)) *
+                        effectiveScale +
+                        4
+                    ),
+                    transform: `translate(-50%, -50%) rotate(${selectedLayer.rotation}deg)`,
+                    fontFamily: `"${selectedLayer.fontFamily}", "Segoe UI", Arial, sans-serif`,
+                    fontSize: activeMetrics.fontSize * effectiveScale,
+                    fontWeight: selectedLayer.bold ? 700 : 400,
+                    fontStyle: selectedLayer.italic ? 'italic' : 'normal',
+                    lineHeight: selectedLayer.lineHeight,
+                    letterSpacing: `${selectedLayer.letterSpacing * activeMetrics.fontSize * effectiveScale}px`,
+                    textAlign: selectedLayer.align,
+                    caretColor:
+                      selectedLayer.color.toLowerCase() === '#ffffff' ||
+                      selectedLayer.color.toLowerCase() === '#fff'
+                        ? '#38bdf8'
+                        : selectedLayer.color,
+                  }}
+                  value={selectedLayer.text}
+                  onChange={(e) => onUpdateLayerLive(selectedLayer.id, { text: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onEndInlineEdit();
+                    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                      onEndInlineEdit();
+                    }
+                  }}
+                  onBlur={() => {
+                    onCommitHistory(undefined, 'Sửa nội dung chữ');
+                    onEndInlineEdit();
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                />
+              )}
+              </div>
+
+              {/* Adjacent Next Photo sliding in from the right */}
+              {nextImageUrl && swipeDx < 0 && (
+                <div
+                  className="swipe-neighbor is-next"
+                  style={{ width: viewportWidth, height: viewportSize.h }}
+                >
+                  <img src={nextImageUrl} alt="" className="swipe-neighbor-img" draggable={false} />
+                </div>
+              )}
+            </div>
+          )
+        )}
+      </div>
+
+      {/* Swipe direction feedback pill while dragging horizontally */}
+      {swipeDx <= -32 && currentIndex < totalImages - 1 && (
+        <div className="swipe-hint-pill is-right">
+          Ảnh tiếp theo <ChevronRight size={15} />
+        </div>
+      )}
+      {swipeDx >= 32 && currentIndex > 0 && (
+        <div className="swipe-hint-pill is-left">
+          <ChevronLeft size={15} /> Ảnh trước
+        </div>
+      )}
+
+      {isDragOver && (
+        <div className="drag-overlay">
+          <Upload size={34} />
+          <div>Thả thư mục ảnh vào đây để mở album mới</div>
+        </div>
+      )}
+    </div>
+  );
+};

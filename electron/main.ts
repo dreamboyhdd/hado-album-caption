@@ -1,0 +1,1146 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  net,
+  protocol,
+  shell,
+} from 'electron';
+import * as path from 'path';
+import * as fs from 'fs';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as crypto from 'crypto';
+import { execFile } from 'child_process';
+import { pathToFileURL } from 'url';
+import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
+
+const GITHUB_RELEASES_URL = 'https://github.com/dreamboyhdd/hado-album-caption/releases';
+
+type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+  | 'dev';
+
+interface UpdateStatusInfo {
+  state: UpdateState;
+  currentVersion: string;
+  availableVersion?: string;
+  progressPercent?: number;
+  bytesPerSecond?: number;
+  transferredBytes?: number;
+  totalBytes?: number;
+  message?: string;
+  releaseNotes?: string;
+  manual?: boolean;
+}
+
+const SUPPORTED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+let mainWindow: BrowserWindow | null = null;
+let currentAlbumDir: string | null = null;
+let allowClose = false;
+let isManualUpdateCheck = false;
+let updateCheckInterval: NodeJS.Timeout | null = null;
+let currentUpdateStatus: UpdateStatusInfo = {
+  state: app.isPackaged ? 'idle' : 'dev',
+  currentVersion: app.getVersion(),
+  message: app.isPackaged ? undefined : 'Chế độ phát triển (không kiểm tra tự động)',
+};
+
+function emitUpdateStatus(patch: Partial<UpdateStatusInfo>) {
+  currentUpdateStatus = {
+    ...currentUpdateStatus,
+    ...patch,
+    currentVersion: app.getVersion(),
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update:status', currentUpdateStatus);
+  }
+}
+
+function formatReleaseNotes(notes: UpdateInfo['releaseNotes']): string | undefined {
+  if (!notes) return undefined;
+  const raw = Array.isArray(notes)
+    ? notes.map((n) => n.note ?? '').filter(Boolean).join('\n')
+    : String(notes);
+  const plain = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  return plain ? plain.slice(0, 260) : undefined;
+}
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) {
+    currentUpdateStatus = {
+      state: 'dev',
+      currentVersion: app.getVersion(),
+      message: 'Đang chạy bản dev — tính năng tự cập nhật hoạt động trên bản cài đặt.',
+    };
+    return;
+  }
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+  autoUpdater.logger = null;
+
+  autoUpdater.on('checking-for-update', () => {
+    emitUpdateStatus({
+      state: 'checking',
+      message: 'Đang kiểm tra bản cập nhật mới…',
+      manual: isManualUpdateCheck,
+    });
+  });
+
+  autoUpdater.on('update-available', (info: UpdateInfo) => {
+    emitUpdateStatus({
+      state: 'available',
+      availableVersion: info.version,
+      releaseNotes: formatReleaseNotes(info.releaseNotes),
+      progressPercent: 0,
+      message: `Có bản mới v${info.version} — đang chuẩn bị tải…`,
+      manual: isManualUpdateCheck,
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info: UpdateInfo) => {
+    emitUpdateStatus({
+      state: 'not-available',
+      availableVersion: info.version,
+      progressPercent: undefined,
+      message: `Đang dùng phiên bản mới nhất (v${app.getVersion()}).`,
+      manual: isManualUpdateCheck,
+    });
+    isManualUpdateCheck = false;
+  });
+
+  autoUpdater.on('download-progress', (p: ProgressInfo) => {
+    emitUpdateStatus({
+      state: 'downloading',
+      progressPercent: Math.max(0, Math.min(100, Math.round(p.percent))),
+      bytesPerSecond: p.bytesPerSecond,
+      transferredBytes: p.transferred,
+      totalBytes: p.total,
+      message: `Đang tải bản cập nhật v${currentUpdateStatus.availableVersion ?? ''} (${Math.round(p.percent)}%)…`,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
+    emitUpdateStatus({
+      state: 'downloaded',
+      availableVersion: info.version,
+      releaseNotes: formatReleaseNotes(info.releaseNotes),
+      progressPercent: 100,
+      message: `Đã tải xong v${info.version} — sẵn sàng khởi động lại để cập nhật.`,
+      manual: true,
+    });
+    isManualUpdateCheck = false;
+  });
+
+  autoUpdater.on('error', (err: Error) => {
+    const rawMsg = err?.message || String(err);
+    const friendly = rawMsg.includes('404')
+      ? 'Chưa có bản phát hành (Release) nào trên GitHub.'
+      : rawMsg.includes('ENOTFOUND') || rawMsg.includes('ERR_INTERNET_DISCONNECTED')
+        ? 'Không kết nối được mạng để kiểm tra cập nhật.'
+        : `Không kiểm tra được cập nhật: ${rawMsg.slice(0, 140)}`;
+    emitUpdateStatus({
+      state: 'error',
+      message: friendly,
+      manual: isManualUpdateCheck,
+    });
+    isManualUpdateCheck = false;
+  });
+
+  // Silent initial check after startup + periodic check every 4 hours
+  setTimeout(() => {
+    isManualUpdateCheck = false;
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 4500);
+
+  if (updateCheckInterval) clearInterval(updateCheckInterval);
+  updateCheckInterval = setInterval(() => {
+    isManualUpdateCheck = false;
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 4 * 60 * 60 * 1000);
+}
+
+interface PersistedEditEntry {
+  fileName: string;
+  backupFileName: string;
+  layers: unknown[];
+  savedAtMs: number;
+}
+
+interface PersistedProject {
+  folderPath: string;
+  updatedAtMs: number;
+  items: Record<string, PersistedEditEntry>;
+}
+
+// Persistent backups stored cleanly inside app userData so users can reopen an album
+// even weeks later and still edit/move/delete text layers without double-baking!
+const sessionBackups = new Map<string, string>(); // normalized filePath -> backupPath
+
+const ACS_MAGIC = 'ACSLAYR1';
+const ACS_FOOTER_SIZE = 16; // 4 (metaLen) + 4 (origLen) + 8 (magic)
+
+interface EmbeddedMeta {
+  v: 1;
+  mimeType: string;
+  savedAtMs: number;
+  layers: unknown[];
+  adjustments?: unknown;
+  transform?: unknown;
+}
+
+function parseEmbeddedFooterFromBuffer(buf: Buffer): {
+  hasEmbedded: boolean;
+  meta: EmbeddedMeta | null;
+  originalBytes: Buffer;
+} {
+  if (buf.length <= ACS_FOOTER_SIZE + 16) {
+    return { hasEmbedded: false, meta: null, originalBytes: buf };
+  }
+  const magic = buf.subarray(buf.length - 8).toString('ascii');
+  if (magic !== ACS_MAGIC) {
+    return { hasEmbedded: false, meta: null, originalBytes: buf };
+  }
+  const metaLen = buf.readUInt32LE(buf.length - ACS_FOOTER_SIZE);
+  const origLen = buf.readUInt32LE(buf.length - ACS_FOOTER_SIZE + 4);
+  if (
+    metaLen === 0 ||
+    origLen === 0 ||
+    metaLen > 10 * 1024 * 1024 ||
+    metaLen + origLen + ACS_FOOTER_SIZE >= buf.length
+  ) {
+    return { hasEmbedded: false, meta: null, originalBytes: buf };
+  }
+  const origStart = buf.length - ACS_FOOTER_SIZE - origLen;
+  const metaStart = origStart - metaLen;
+  try {
+    const parsed = JSON.parse(buf.subarray(metaStart, origStart).toString('utf-8')) as EmbeddedMeta;
+    if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.layers)) {
+      return { hasEmbedded: false, meta: null, originalBytes: buf };
+    }
+    return {
+      hasEmbedded: true,
+      meta: parsed,
+      originalBytes: Buffer.from(buf.subarray(origStart, origStart + origLen)),
+    };
+  } catch {
+    return { hasEmbedded: false, meta: null, originalBytes: buf };
+  }
+}
+
+async function readEmbeddedMetaFast(filePath: string): Promise<EmbeddedMeta | null> {
+  let fh: fsp.FileHandle | null = null;
+  try {
+    fh = await fsp.open(filePath, 'r');
+    const st = await fh.stat();
+    if (st.size <= ACS_FOOTER_SIZE + 16) return null;
+    const footer = Buffer.allocUnsafe(ACS_FOOTER_SIZE);
+    await fh.read(footer, 0, ACS_FOOTER_SIZE, st.size - ACS_FOOTER_SIZE);
+    if (footer.subarray(8, 16).toString('ascii') !== ACS_MAGIC) return null;
+    const metaLen = footer.readUInt32LE(0);
+    const origLen = footer.readUInt32LE(4);
+    if (
+      metaLen === 0 ||
+      origLen === 0 ||
+      metaLen > 10 * 1024 * 1024 ||
+      metaLen + origLen + ACS_FOOTER_SIZE >= st.size
+    ) {
+      return null;
+    }
+    const metaStart = st.size - ACS_FOOTER_SIZE - origLen - metaLen;
+    const metaBuf = Buffer.allocUnsafe(metaLen);
+    await fh.read(metaBuf, 0, metaLen, metaStart);
+    const parsed = JSON.parse(metaBuf.toString('utf-8')) as EmbeddedMeta;
+    if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.layers)) return null;
+    return parsed;
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
+function packEmbeddedBuffer(
+  flattenedBytes: Buffer,
+  cleanOriginalBytes: Buffer,
+  mimeType: string,
+  layers: unknown[],
+  adjustments?: unknown,
+  transform?: unknown
+): Buffer {
+  const meta: EmbeddedMeta = {
+    v: 1,
+    mimeType,
+    savedAtMs: Date.now(),
+    layers,
+    adjustments,
+    transform,
+  };
+  const metaBuf = Buffer.from(JSON.stringify(meta), 'utf-8');
+  const footer = Buffer.allocUnsafe(ACS_FOOTER_SIZE);
+  footer.writeUInt32LE(metaBuf.length, 0);
+  footer.writeUInt32LE(cleanOriginalBytes.length, 4);
+  footer.write(ACS_MAGIC, 8, 8, 'ascii');
+  return Buffer.concat([flattenedBytes, metaBuf, cleanOriginalBytes, footer]);
+}
+
+function getAlbumHistoryDir(folderPath: string): string {
+  const hash = crypto.createHash('sha1').update(normalizeKey(folderPath)).digest('hex').slice(0, 16);
+  return path.join(app.getPath('userData'), 'album-history', hash);
+}
+
+function getAlbumOriginalsDir(folderPath: string): string {
+  return path.join(getAlbumHistoryDir(folderPath), 'originals');
+}
+
+function getAlbumProjectPath(folderPath: string): string {
+  return path.join(getAlbumHistoryDir(folderPath), 'project.json');
+}
+
+async function readPersistedProject(folderPath: string): Promise<PersistedProject | null> {
+  try {
+    const raw = await fsp.readFile(getAlbumProjectPath(folderPath), 'utf-8');
+    const parsed = JSON.parse(raw) as PersistedProject;
+    if (parsed && typeof parsed.items === 'object') return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePersistedProject(folderPath: string, project: PersistedProject): Promise<void> {
+  const dir = getAlbumHistoryDir(folderPath);
+  await fsp.mkdir(dir, { recursive: true });
+  const target = getAlbumProjectPath(folderPath);
+  const tmp = `${target}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify(project), 'utf-8');
+  await fsp.rename(tmp, target);
+}
+
+// Temp session-only fallback if user disables persistent backup
+let sessionBackupDir: string | null = null;
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'album-img',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
+  },
+]);
+
+function normalizeKey(filePath: string): string {
+  return path.resolve(filePath).toLowerCase();
+}
+
+function getBackupDir(albumDir?: string | null, persistent = true): string {
+  if (persistent && albumDir) {
+    const dir = getAlbumOriginalsDir(albumDir);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  if (!sessionBackupDir) {
+    const id = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    sessionBackupDir = path.join(os.tmpdir(), 'album-caption-studio-backups', id);
+    fs.mkdirSync(sessionBackupDir, { recursive: true });
+  }
+  return sessionBackupDir;
+}
+
+async function clearSessionBackups(): Promise<void> {
+  sessionBackups.clear();
+  if (sessionBackupDir) {
+    const dir = sessionBackupDir;
+    sessionBackupDir = null;
+    try {
+      await fsp.rm(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+}
+
+function isInsideDir(targetPath: string, rootDir: string): boolean {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedRoot = path.resolve(rootDir);
+  if (process.platform === 'win32') {
+    const t = resolvedTarget.toLowerCase();
+    const r = resolvedRoot.toLowerCase();
+    return t === r || t.startsWith(r + path.sep);
+  }
+  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
+}
+
+function naturalSortCompare(a: string, b: string): number {
+  return a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' });
+}
+
+function makeFileId(filePath: string): string {
+  return crypto.createHash('sha1').update(normalizeKey(filePath)).digest('hex').slice(0, 16);
+}
+
+async function scanAlbumFolder(folderPath: string) {
+  const resolved = path.resolve(folderPath);
+  const stat = await fsp.stat(resolved);
+  if (!stat.isDirectory()) return null;
+
+  const entries = await fsp.readdir(resolved, { withFileTypes: true });
+  const images = [];
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const ext = path.extname(entry.name).toLowerCase();
+    if (!SUPPORTED_EXTENSIONS.has(ext)) continue;
+    const fullPath = path.join(resolved, entry.name);
+    try {
+      const fstat = await fsp.stat(fullPath);
+      images.push({
+        id: makeFileId(fullPath),
+        filePath: fullPath,
+        fileName: entry.name,
+        ext,
+        sizeBytes: fstat.size,
+        modifiedMs: fstat.mtimeMs,
+      });
+    } catch {
+      // skip unreadable file
+    }
+  }
+
+  images.sort((a, b) => naturalSortCompare(a.fileName, b.fileName));
+
+  // Clear temp session backups when switching to a different folder, then restore any persisted backups
+  if (!currentAlbumDir || normalizeKey(currentAlbumDir) !== normalizeKey(resolved)) {
+    await clearSessionBackups();
+  }
+  currentAlbumDir = resolved;
+
+  const project = await readPersistedProject(resolved);
+  const savedEdits: Record<
+    string,
+    {
+      fileName: string;
+      layers: unknown[];
+      adjustments?: unknown;
+      transform?: unknown;
+      savedAtMs: number;
+      hasBackup: boolean;
+    }
+  > = {};
+  const origDir = getAlbumOriginalsDir(resolved);
+
+  for (const img of images) {
+    // Priority 1: self-contained editable layers + color + crop/rotate embedded directly inside the image file!
+    const embedded = await readEmbeddedMetaFast(img.filePath);
+    if (embedded) {
+      savedEdits[img.fileName.toLowerCase()] = {
+        fileName: img.fileName,
+        layers: embedded.layers,
+        adjustments: embedded.adjustments,
+        transform: embedded.transform,
+        savedAtMs: embedded.savedAtMs || Date.now(),
+        hasBackup: true,
+      };
+      continue;
+    }
+
+    // Priority 2: legacy AppData backup (if saved before embedded container support)
+    if (project) {
+      const entry = project.items[img.fileName.toLowerCase()];
+      if (!entry) continue;
+      const backupPath = path.join(origDir, entry.backupFileName);
+      if (fs.existsSync(backupPath)) {
+        sessionBackups.set(normalizeKey(img.filePath), backupPath);
+        savedEdits[img.fileName.toLowerCase()] = {
+          fileName: img.fileName,
+          layers: Array.isArray(entry.layers) ? entry.layers : [],
+          savedAtMs: entry.savedAtMs || Date.now(),
+          hasBackup: true,
+        };
+      }
+    }
+  }
+
+  return {
+    folderPath: resolved,
+    folderName: path.basename(resolved),
+    images,
+    savedEdits,
+  };
+}
+
+function queryRegFonts(regKey: string): Promise<string[]> {
+  return new Promise((resolve) => {
+    execFile('reg.exe', ['query', regKey], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve([]);
+        return;
+      }
+      const names: string[] = [];
+      const lines = stdout.split(/\r?\n/);
+      for (const line of lines) {
+        const match = line.match(/^\s+(.+?)\s+REG_(?:SZ|EXPAND_SZ)\s+(.+)$/);
+        if (!match) continue;
+        let name = match[1].trim();
+        // Remove format suffix e.g. (TrueType), (OpenType), (All res)
+        name = name.replace(/\s*\((?:TrueType|OpenType|All res|Type 1)\)\s*$/i, '').trim();
+        // Split combined font entries like "Arial & Arial Bold" or "Segoe UI & Segoe UI Historic"
+        for (let part of name.split(/\s*&\s*/)) {
+          part = part
+            .replace(/\s+(?:Regular|Bold|Italic|Bold Italic|Light|Light Italic|Semilight|Semilight Italic|Semibold|SemiBold|SemiBold Italic|Medium|Medium Italic|Black|Black Italic|ExtraBold|Extra Bold|Thin|ExtraLight|Heavy|Oblique|Bold Oblique)$/i, '')
+            .trim();
+          // Skip internal/bitmap/system symbol fonts that start with @ or look like raster sizes
+          if (!part || part.startsWith('@') || /\d+\s*,\s*\d+/.test(part)) continue;
+          if (/^(?:System|Terminal|Fixedsys|Modern|Roman|Script|Small Fonts|MS Serif|MS Sans Serif|Courier|Marlett|Webdings|Wingdings|Symbol)$/i.test(part)) {
+            continue;
+          }
+          names.push(part);
+        }
+      }
+      resolve(names);
+    });
+  });
+}
+
+async function getInstalledFonts(): Promise<string[]> {
+  const recommended = [
+    'Segoe UI',
+    'Arial',
+    'Tahoma',
+    'Times New Roman',
+    'Calibri',
+    'Verdana',
+    'Georgia',
+    'Trebuchet MS',
+    'Cambria',
+    'Consolas',
+    'Courier New',
+    'Impact',
+    'Comic Sans MS',
+    'Be Vietnam Pro',
+    'Roboto',
+    'Inter',
+    'Montserrat',
+    'Open Sans',
+    'Noto Sans',
+    'Merriweather',
+    'Playfair Display',
+    'Oswald',
+    'Lora',
+  ];
+
+  if (process.platform === 'win32') {
+    const [hklm, hkcu] = await Promise.all([
+      queryRegFonts('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts'),
+      queryRegFonts('HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts'),
+    ]);
+    const unique = new Map<string, string>();
+    for (const f of [...hklm, ...hkcu]) {
+      const k = f.toLowerCase();
+      if (!unique.has(k)) unique.set(k, f);
+    }
+    const list = Array.from(unique.values()).sort((a, b) =>
+      a.localeCompare(b, 'en', { sensitivity: 'base' })
+    );
+    if (list.length > 0) return list;
+  }
+
+  return recommended.sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+}
+
+function createWindow() {
+  const iconPath = path.join(__dirname, '../build/icon.png');
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 810,
+    minWidth: 1152,
+    minHeight: 648,
+    backgroundColor: '#0e1014',
+    title: 'Hado Album Caption',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#11141a',
+      symbolColor: '#94a3b8',
+      height: 37,
+    },
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.removeMenu();
+  mainWindow.setAspectRatio(16 / 9);
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.on('close', (e) => {
+    if (!allowClose && mainWindow) {
+      e.preventDefault();
+      mainWindow.webContents.send('app:request-close');
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+}
+
+function registerProtocol() {
+  protocol.handle('album-img', async (request) => {
+    try {
+      const url = new URL(request.url);
+      const rawPath = url.searchParams.get('path');
+      const preferBackup = url.searchParams.get('backup') === '1';
+      if (!rawPath) {
+        return new Response('Missing path', { status: 400 });
+      }
+      const resolved = path.resolve(rawPath);
+      const allowedInAlbum = currentAlbumDir && isInsideDir(resolved, currentAlbumDir);
+      if (!allowedInAlbum) {
+        return new Response('Forbidden', { status: 403 });
+      }
+
+      let servePath = resolved;
+      const ext = path.extname(resolved).toLowerCase();
+      const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
+
+      if (preferBackup) {
+        // First check embedded original inside the image file itself
+        if (fs.existsSync(resolved)) {
+          const fullBuf = await fsp.readFile(resolved);
+          const parsed = parseEmbeddedFooterFromBuffer(fullBuf);
+          if (parsed.hasEmbedded) {
+            return new Response(new Uint8Array(parsed.originalBytes), {
+              status: 200,
+              headers: {
+                'Content-Type': mimeType,
+                'Cache-Control': 'no-store',
+              },
+            });
+          }
+        }
+        const backupPath = sessionBackups.get(normalizeKey(resolved));
+        if (backupPath && fs.existsSync(backupPath)) {
+          servePath = backupPath;
+        }
+      }
+
+      if (!fs.existsSync(servePath)) {
+        return new Response('Not found', { status: 404 });
+      }
+
+      const fileUrl = pathToFileURL(servePath).toString();
+      const res = await net.fetch(fileUrl);
+      return new Response(res.body, {
+        status: 200,
+        headers: {
+          'Content-Type': mimeType,
+          'Cache-Control': 'no-store',
+        },
+      });
+    } catch (err) {
+      return new Response(String(err), { status: 500 });
+    }
+  });
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle('album:open-dialog', async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn thư mục Album ảnh',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return scanAlbumFolder(result.filePaths[0]);
+  });
+
+  ipcMain.handle('album:load-folder', async (_e, folderPath: string) => {
+    if (!folderPath) return null;
+    try {
+      return await scanAlbumFolder(folderPath);
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle('album:get-initial-folder', async () => {
+    const args = process.argv.slice(app.isPackaged ? 1 : 2);
+    for (const raw of args) {
+      if (!raw || raw.startsWith('-')) continue;
+      try {
+        const candidate = path.resolve(raw);
+        if (fs.existsSync(candidate)) {
+          const stat = fs.statSync(candidate);
+          if (stat.isDirectory()) return candidate;
+          if (stat.isFile()) return path.dirname(candidate);
+        }
+      } catch {
+        // ignore invalid arg
+      }
+    }
+    return null;
+  });
+
+  ipcMain.handle('fonts:list', async () => {
+    return getInstalledFonts();
+  });
+
+  ipcMain.handle('image:read-bytes', async (_e, filePath: string, preferBackup: boolean) => {
+    try {
+      const resolved = path.resolve(filePath);
+      if (!currentAlbumDir || !isInsideDir(resolved, currentAlbumDir)) return null;
+      const ext = path.extname(resolved).toLowerCase();
+      const mimeType = MIME_BY_EXT[ext] ?? 'image/jpeg';
+
+      if (preferBackup) {
+        if (fs.existsSync(resolved)) {
+          const fullBuf = await fsp.readFile(resolved);
+          const parsed = parseEmbeddedFooterFromBuffer(fullBuf);
+          if (parsed.hasEmbedded) {
+            return {
+              bytes: new Uint8Array(
+                parsed.originalBytes.buffer,
+                parsed.originalBytes.byteOffset,
+                parsed.originalBytes.byteLength
+              ),
+              mimeType,
+            };
+          }
+        }
+        const backup = sessionBackups.get(normalizeKey(resolved));
+        if (backup && fs.existsSync(backup)) {
+          const buf = await fsp.readFile(backup);
+          return {
+            bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+            mimeType,
+          };
+        }
+      }
+      const buf = await fsp.readFile(resolved);
+      return {
+        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+        mimeType,
+      };
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle(
+    'image:save-direct',
+    async (
+      _e,
+      req: {
+        filePath: string;
+        mimeType: string;
+        data: Uint8Array;
+        layers?: unknown[];
+        adjustments?: unknown;
+        transform?: unknown;
+        keepEditableBackup?: boolean;
+      }
+    ) => {
+      try {
+        const resolved = path.resolve(req.filePath);
+        if (!currentAlbumDir || !isInsideDir(resolved, currentAlbumDir)) {
+          return { ok: false, error: 'Đường dẫn ảnh không nằm trong album đang mở.' };
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        if (!SUPPORTED_EXTENSIONS.has(ext)) {
+          return { ok: false, error: `Định dạng ${ext} không được hỗ trợ.` };
+        }
+
+        const embedEditable = req.keepEditableBackup !== false;
+        const key = normalizeKey(resolved);
+        const flatBuffer = Buffer.from(req.data.buffer, req.data.byteOffset, req.data.byteLength);
+
+        // Resolve untouched clean original bytes (prefer embedded trailer -> AppData backup -> current file)
+        let cleanOriginal: Buffer | null = null;
+        if (embedEditable && fs.existsSync(resolved)) {
+          const existingBuf = await fsp.readFile(resolved);
+          const parsed = parseEmbeddedFooterFromBuffer(existingBuf);
+          if (parsed.hasEmbedded) {
+            cleanOriginal = parsed.originalBytes;
+          } else {
+            const legacyBackup = sessionBackups.get(key);
+            if (legacyBackup && fs.existsSync(legacyBackup)) {
+              cleanOriginal = await fsp.readFile(legacyBackup);
+            } else {
+              cleanOriginal = existingBuf;
+            }
+          }
+        }
+
+        // Write rendered image with self-contained editable layers + color + crop/rotate embedded right inside!
+        const hasAnyEdit =
+          (Array.isArray(req.layers) && req.layers.length > 0) ||
+          Boolean(req.adjustments) ||
+          Boolean(req.transform);
+        const finalBuffer =
+          embedEditable && cleanOriginal && hasAnyEdit
+            ? packEmbeddedBuffer(
+                flatBuffer,
+                cleanOriginal,
+                req.mimeType,
+                Array.isArray(req.layers) ? req.layers : [],
+                req.adjustments,
+                req.transform
+              )
+            : flatBuffer;
+
+        // Atomic write via temp file in same directory so power loss never corrupts photo
+        const dir = path.dirname(resolved);
+        const tmpName = `.acs-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${ext}`;
+        const tmpPath = path.join(dir, tmpName);
+
+        await fsp.writeFile(tmpPath, finalBuffer);
+        try {
+          await fsp.rename(tmpPath, resolved);
+        } catch {
+          try {
+            await fsp.copyFile(tmpPath, resolved);
+            await fsp.unlink(tmpPath);
+          } catch (fallbackErr) {
+            await fsp.unlink(tmpPath).catch(() => {});
+            throw fallbackErr;
+          }
+        }
+
+        // If embedded directly inside the file, no redundant AppData copy is needed
+        if (embedEditable && sessionBackups.has(key)) {
+          const oldBackup = sessionBackups.get(key)!;
+          sessionBackups.delete(key);
+          await fsp.unlink(oldBackup).catch(() => {});
+          const project = await readPersistedProject(currentAlbumDir);
+          if (project) {
+            delete project.items[path.basename(resolved).toLowerCase()];
+            await writePersistedProject(currentAlbumDir, project);
+          }
+        }
+
+        const fstat = await fsp.stat(resolved);
+        return {
+          ok: true,
+          modifiedMs: fstat.mtimeMs,
+          sizeBytes: fstat.size,
+          hasSessionBackup: embedEditable && hasAnyEdit,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
+
+  ipcMain.handle('image:restore-original', async (_e, filePath: string) => {
+    try {
+      const resolved = path.resolve(filePath);
+      if (!currentAlbumDir || !isInsideDir(resolved, currentAlbumDir)) {
+        return { ok: false, error: 'Đường dẫn ảnh không hợp lệ.' };
+      }
+      const key = normalizeKey(resolved);
+      const ext = path.extname(resolved).toLowerCase();
+      let cleanBytes: Buffer | null = null;
+
+      // Priority 1: extract embedded original directly from inside the image file!
+      if (fs.existsSync(resolved)) {
+        const currentBuf = await fsp.readFile(resolved);
+        const parsed = parseEmbeddedFooterFromBuffer(currentBuf);
+        if (parsed.hasEmbedded) {
+          cleanBytes = parsed.originalBytes;
+        }
+      }
+
+      // Priority 2: legacy AppData backup
+      const backupPath = sessionBackups.get(key);
+      if (!cleanBytes && backupPath && fs.existsSync(backupPath)) {
+        cleanBytes = await fsp.readFile(backupPath);
+      }
+
+      if (!cleanBytes) {
+        return { ok: false, error: 'Ảnh này không có dữ liệu bản gốc để khôi phục.' };
+      }
+
+      const tmpPath = path.join(path.dirname(resolved), `.acs-restore-${Date.now()}${ext}`);
+      await fsp.writeFile(tmpPath, cleanBytes);
+      await fsp.rename(tmpPath, resolved);
+
+      if (backupPath) {
+        await fsp.unlink(backupPath).catch(() => {});
+        sessionBackups.delete(key);
+      }
+
+      const project = await readPersistedProject(currentAlbumDir);
+      if (project) {
+        delete project.items[path.basename(resolved).toLowerCase()];
+        project.updatedAtMs = Date.now();
+        await writePersistedProject(currentAlbumDir, project);
+      }
+
+      const fstat = await fsp.stat(resolved);
+      return {
+        ok: true,
+        modifiedMs: fstat.mtimeMs,
+        sizeBytes: fstat.size,
+        hasSessionBackup: false,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  ipcMain.handle('history:get-info', async () => {
+    if (!currentAlbumDir) return { fileCount: 0, totalBytes: 0 };
+    try {
+      const origDir = getAlbumOriginalsDir(currentAlbumDir);
+      if (!fs.existsSync(origDir)) return { fileCount: 0, totalBytes: 0 };
+      const files = await fsp.readdir(origDir);
+      let totalBytes = 0;
+      let fileCount = 0;
+      for (const f of files) {
+        try {
+          const st = await fsp.stat(path.join(origDir, f));
+          if (st.isFile()) {
+            fileCount += 1;
+            totalBytes += st.size;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return { fileCount, totalBytes };
+    } catch {
+      return { fileCount: 0, totalBytes: 0 };
+    }
+  });
+
+  ipcMain.handle('history:clear-album', async () => {
+    if (!currentAlbumDir) return { ok: true };
+    try {
+      const histDir = getAlbumHistoryDir(currentAlbumDir);
+      await fsp.rm(histDir, { recursive: true, force: true });
+      sessionBackups.clear();
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  // Recent Workspaces (VS Code-style session list stored in userData/workspaces.json)
+  const getWorkspacesFile = () => path.join(app.getPath('userData'), 'workspaces.json');
+
+  const readWorkspacesFile = async (): Promise<Array<{ id: string; lastOpenedMs?: number }>> => {
+    try {
+      const raw = await fsp.readFile(getWorkspacesFile(), 'utf-8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeWorkspacesFile = async (list: unknown[]) => {
+    const target = getWorkspacesFile();
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    const tmp = `${target}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(list), 'utf-8');
+    await fsp.rename(tmp, target);
+  };
+
+  ipcMain.handle('workspaces:list', async () => {
+    const list = await readWorkspacesFile();
+    return list.sort((a, b) => (b.lastOpenedMs ?? 0) - (a.lastOpenedMs ?? 0));
+  });
+
+  ipcMain.handle('workspaces:save', async (_e, ws: { id: string; lastOpenedMs?: number }) => {
+    if (!ws || !ws.id) return;
+    const list = await readWorkspacesFile();
+    const filtered = list.filter((item) => item.id !== ws.id);
+    const next = [ws, ...filtered].slice(0, 30);
+    await writeWorkspacesFile(next);
+  });
+
+  ipcMain.handle('workspaces:remove', async (_e, id: string) => {
+    if (!id) return;
+    const list = await readWorkspacesFile();
+    const next = list.filter((item) => item.id !== id);
+    await writeWorkspacesFile(next);
+  });
+
+  ipcMain.handle('shell:reveal', async (_e, filePath: string) => {
+    if (!filePath) return;
+    shell.showItemInFolder(path.resolve(filePath));
+  });
+
+  ipcMain.handle('path:inspect', async (_e, targetPath: string) => {
+    try {
+      const resolved = path.resolve(targetPath);
+      const stat = await fsp.stat(resolved);
+      if (stat.isDirectory()) {
+        return { exists: true, isDirectory: true, folderPath: resolved };
+      }
+      return {
+        exists: true,
+        isDirectory: false,
+        folderPath: path.dirname(resolved),
+        fileName: path.basename(resolved),
+      };
+    } catch {
+      return { exists: false, isDirectory: false, folderPath: '' };
+    }
+  });
+
+  ipcMain.on('window:set-title', (_e, title: string) => {
+    if (mainWindow && typeof title === 'string') {
+      mainWindow.setTitle(title);
+    }
+  });
+
+  ipcMain.on('app:confirm-close-ready', (_e, canClose: boolean) => {
+    if (canClose && mainWindow) {
+      allowClose = true;
+      mainWindow.close();
+    }
+  });
+
+  // Auto-update IPC handlers (GitHub Releases via electron-updater)
+  ipcMain.handle('update:get-status', async () => currentUpdateStatus);
+
+  ipcMain.handle('update:check', async () => {
+    if (!app.isPackaged) {
+      emitUpdateStatus({
+        state: 'dev',
+        message: 'Đang chạy bản dev — hãy cài bản Setup (.exe) để kiểm tra cập nhật thực tế.',
+        manual: true,
+      });
+      return currentUpdateStatus;
+    }
+    if (currentUpdateStatus.state === 'checking' || currentUpdateStatus.state === 'downloading') {
+      return currentUpdateStatus;
+    }
+    isManualUpdateCheck = true;
+    emitUpdateStatus({
+      state: 'checking',
+      message: 'Đang kiểm tra bản cập nhật mới…',
+      manual: true,
+    });
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch (err) {
+      emitUpdateStatus({
+        state: 'error',
+        message: `Không kiểm tra được cập nhật: ${(err instanceof Error ? err.message : String(err)).slice(0, 140)}`,
+        manual: true,
+      });
+      isManualUpdateCheck = false;
+    }
+    return currentUpdateStatus;
+  });
+
+  ipcMain.handle('update:download', async () => {
+    if (!app.isPackaged) {
+      return { ok: false, error: 'Không hỗ trợ tải cập nhật trong chế độ dev.' };
+    }
+    try {
+      await autoUpdater.downloadUpdate();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('update:install', async () => {
+    if (!app.isPackaged) return;
+    allowClose = true;
+    if (updateCheckInterval) {
+      clearInterval(updateCheckInterval);
+      updateCheckInterval = null;
+    }
+    await clearSessionBackups();
+    setImmediate(() => {
+      autoUpdater.quitAndInstall(false, true);
+    });
+  });
+
+  ipcMain.handle('update:open-releases', async () => {
+    await shell.openExternal(GITHUB_RELEASES_URL);
+  });
+}
+
+app.whenReady().then(() => {
+  // Completely disable default Electron menu bar so pressing Alt never shows File/Edit/View/Window/Help
+  Menu.setApplicationMenu(null);
+  registerProtocol();
+  registerIpcHandlers();
+  createWindow();
+  setupAutoUpdater();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (updateCheckInterval) {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = null;
+  }
+  if (process.platform !== 'darwin') {
+    clearSessionBackups().finally(() => {
+      app.quit();
+    });
+  }
+});
+
+app.on('before-quit', () => {
+  if (sessionBackupDir) {
+    try {
+      fs.rmSync(sessionBackupDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+});

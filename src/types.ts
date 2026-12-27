@@ -39,6 +39,8 @@ export interface TextBackground {
 export interface TextLayer {
   id: string;
   text: string;
+  sourceListIndex?: number; // 0-based non-empty line index in ListTextPanel (if linked)
+  sourceListText?: string; // normalized single-line text linked to ListTextPanel
   // Position normalized relative to image dimensions (0..1) representing center of text box
   x: number;
   y: number;

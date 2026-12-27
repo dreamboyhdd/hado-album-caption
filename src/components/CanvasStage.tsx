@@ -31,6 +31,7 @@ import {
   renderTransformedPhoto,
 } from '../utils/imageTransform';
 import { clamp } from '../utils/defaults';
+import { isBatchLayerId } from '../utils/batchCode';
 import { DRAG_TEXT_MIME } from './ListTextPanel';
 
 interface CanvasStageProps {
@@ -192,7 +193,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     y: number;
     screenX: number;
     screenY: number;
+    snapV: boolean;
+    snapH: 'center' | 'top100' | 'bottom100' | null;
   } | null>(null);
+  const [caretPos, setCaretPos] = useState<{ left: number; top: number; height: number } | null>(null);
+  const caretMirrorRef = useRef<HTMLDivElement>(null);
 
   const dragRef = useRef<DragState | null>(null);
   const layers = editState?.layers ?? [];
@@ -798,7 +803,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       setCursorMode('grab');
       return;
     }
-    const hit = hitTestLayer(metricsRef.current, pt.x, pt.y);
+    const mainMetrics = metricsRef.current.filter((m) => !isBatchLayerId(m.id));
+    const hit = hitTestLayer(mainMetrics, pt.x, pt.y);
     setCursorMode(hit ? 'move' : 'grab');
   };
 
@@ -844,7 +850,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    const hit = hitTestLayer(metricsRef.current, pt.x, pt.y);
+    const mainMetrics = metricsRef.current.filter((m) => !isBatchLayerId(m.id));
+    const hit = hitTestLayer(mainMetrics, pt.x, pt.y);
     if (hit) {
       const targetLayer = layers.find((l) => l.id === hit.id);
       if (!targetLayer) return;
@@ -884,7 +891,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (!imgSize) return;
     const pt = toImagePoint(e.clientX, e.clientY);
     if (!pt) return;
-    const hit = hitTestLayer(metricsRef.current, pt.x, pt.y);
+    const mainMetrics = metricsRef.current.filter((m) => !isBatchLayerId(m.id));
+    const hit = hitTestLayer(mainMetrics, pt.x, pt.y);
     if (hit) {
       onSelectLayer(hit.id);
       onStartInlineEdit(hit.id);
@@ -962,7 +970,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const handleViewportContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!imgSize || isCropMode || isInlineEditing) return;
     const pt = toImagePoint(e.clientX, e.clientY);
-    const hit = pt ? hitTestLayer(metricsRef.current, pt.x, pt.y) : null;
+    const mainMetrics = metricsRef.current.filter((m) => !isBatchLayerId(m.id));
+    const hit = pt ? hitTestLayer(mainMetrics, pt.x, pt.y) : null;
     if (hit) {
       e.preventDefault();
       e.stopPropagation();
@@ -990,6 +999,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const isTextDragEvent = (e: React.DragEvent) =>
     Array.from(e.dataTransfer.types).includes(DRAG_TEXT_MIME);
 
+  const computeSnapForDrop = (rawX: number, rawY: number, disableSnap = false) => {
+    let nx = clamp(rawX, 0.04, 0.96);
+    let ny = clamp(rawY, 0.04, 0.96);
+    let snapV = false;
+    let snapH: 'center' | 'top100' | 'bottom100' | null = null;
+    if (settings.showSnapGuides && !disableSnap) {
+      const snapTol = 0.015;
+      if (Math.abs(nx - 0.5) < snapTol) {
+        nx = 0.5;
+        snapV = true;
+      }
+      const canMarginSnap = Boolean(displayDims && displayDims.height > 260);
+      const top100Ratio = canMarginSnap && displayDims ? 100 / displayDims.height : null;
+      const bottom100Ratio =
+        canMarginSnap && displayDims ? (displayDims.height - 100) / displayDims.height : null;
+
+      if (Math.abs(ny - 0.5) < snapTol) {
+        ny = 0.5;
+        snapH = 'center';
+      } else if (top100Ratio !== null && Math.abs(ny - top100Ratio) < snapTol) {
+        ny = top100Ratio;
+        snapH = 'top100';
+      } else if (bottom100Ratio !== null && Math.abs(ny - bottom100Ratio) < snapTol) {
+        ny = bottom100Ratio;
+        snapH = 'bottom100';
+      }
+    }
+    return { nx, ny, snapV, snapH };
+  };
+
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -997,14 +1036,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       e.dataTransfer.dropEffect = 'copy';
       if (isDragOver) setIsDragOver(false);
       const rect = surfaceRef.current.getBoundingClientRect();
-      const nx = clamp((e.clientX - rect.left) / rect.width, 0.04, 0.96);
-      const ny = clamp((e.clientY - rect.top) / rect.height, 0.04, 0.96);
+      const rawX = clamp((e.clientX - rect.left) / rect.width, 0.04, 0.96);
+      const rawY = clamp((e.clientY - rect.top) / rect.height, 0.04, 0.96);
+      const { nx, ny, snapV, snapH } = computeSnapForDrop(rawX, rawY, e.shiftKey);
       setDropTextPreview({
         x: nx,
         y: ny,
         screenX: nx * surfaceW,
         screenY: ny * surfaceH,
+        snapV,
+        snapH,
       });
+      setSnapGuide({ v: snapV, h: snapH });
       return;
     }
     if (!isDragOver) setIsDragOver(true);
@@ -1015,6 +1058,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (e.currentTarget.contains(e.relatedTarget as Node)) return;
     setIsDragOver(false);
     setDropTextPreview(null);
+    setSnapGuide({ v: false, h: null });
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -1024,13 +1068,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const rawTextPayload = e.dataTransfer.getData(DRAG_TEXT_MIME);
     if (rawTextPayload && imgSize && surfaceRef.current) {
       setDropTextPreview(null);
+      setSnapGuide({ v: false, h: null });
       try {
         const parsed = JSON.parse(rawTextPayload) as { text?: string };
         const text = (parsed.text ?? '').trim();
         if (text) {
           const rect = surfaceRef.current.getBoundingClientRect();
-          const nx = clamp((e.clientX - rect.left) / rect.width, 0.04, 0.96);
-          const ny = clamp((e.clientY - rect.top) / rect.height, 0.04, 0.96);
+          const rawX = clamp((e.clientX - rect.left) / rect.width, 0.04, 0.96);
+          const rawY = clamp((e.clientY - rect.top) / rect.height, 0.04, 0.96);
+          const { nx, ny } = computeSnapForDrop(rawX, rawY, e.shiftKey);
           onDropTextFromList(text, nx, ny);
         }
       } catch {
@@ -1039,6 +1085,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
     setDropTextPreview(null);
+    setSnapGuide({ v: false, h: null });
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       onDropFiles(e.dataTransfer.files);
     }
@@ -1254,19 +1301,90 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 );
               })()}
 
-              {/* Live crosshair indicator when dragging text from List Text */}
-              {dropTextPreview && (
-                <div
-                  className="drop-text-indicator"
-                  style={{
-                    left: dropTextPreview.screenX,
-                    top: dropTextPreview.screenY,
-                  }}
-                >
-                  <div className="drop-text-crosshair" />
-                  <span className="drop-text-badge">Thả chữ tại đây</span>
-                </div>
-              )}
+              {/* Live alignment crosshair + full horizontal/vertical/left/right px guides when dragging text from List Text */}
+              {dropTextPreview && displayDims && (() => {
+                const cxScreen = clamp(dropTextPreview.screenX, 0, surfaceW);
+                const cyScreen = clamp(dropTextPreview.screenY, 0, surfaceH);
+                const cxImg = dropTextPreview.x * displayDims.width;
+                const cyImg = dropTextPreview.y * displayDims.height;
+                const isTopHalf = cyImg <= displayDims.height / 2;
+                const isLeftHalf = cxImg <= displayDims.width / 2;
+                const distY = Math.max(0, Math.round(isTopHalf ? cyImg : displayDims.height - cyImg));
+                const distX = Math.max(0, Math.round(isLeftHalf ? cxImg : displayDims.width - cxImg));
+                const vSegTop = isTopHalf ? 0 : cyScreen;
+                const vSegH = Math.max(0, isTopHalf ? cyScreen : surfaceH - cyScreen);
+                const hSegLeft = isLeftHalf ? 0 : cxScreen;
+                const hSegW = Math.max(0, isLeftHalf ? cxScreen : surfaceW - cxScreen);
+                return (
+                  <>
+                    {displayDims.height > 260 && !dropTextPreview.snapH && (
+                      <>
+                        <div className="margin-guide-h" style={{ top: 100 * effectiveScale }} />
+                        <div className="margin-guide-h" style={{ top: surfaceH - 100 * effectiveScale }} />
+                      </>
+                    )}
+                    {!dropTextPreview.snapH && <div className="align-axis-h" style={{ top: cyScreen }} />}
+                    {!dropTextPreview.snapV && <div className="align-axis-v" style={{ left: cxScreen }} />}
+                    <div className="measure-layer">
+                      <div
+                        className={`measure-line-v ${
+                          dropTextPreview.snapH === 'top100' || dropTextPreview.snapH === 'bottom100'
+                            ? 'is-snapped'
+                            : ''
+                        }`}
+                        style={{ left: cxScreen, top: vSegTop, height: vSegH }}
+                      >
+                        <span className="measure-tick-h is-start" />
+                        <span className="measure-tick-h is-end" />
+                      </div>
+                      <div
+                        className="measure-badge is-side"
+                        style={{
+                          left: cxScreen + 12,
+                          top: Math.max(16, Math.min(surfaceH - 16, vSegTop + vSegH / 2)),
+                        }}
+                      >
+                        {isTopHalf ? '↑' : '↓'} {distY}px
+                      </div>
+                      <div
+                        className="measure-line-h"
+                        style={{ top: cyScreen, left: hSegLeft, width: hSegW }}
+                      >
+                        <span className="measure-tick-v is-start" />
+                        <span className="measure-tick-v is-end" />
+                      </div>
+                      <div
+                        className="measure-badge is-above-line"
+                        style={{
+                          left: Math.max(36, Math.min(surfaceW - 36, hSegLeft + hSegW / 2)),
+                          top: cyScreen,
+                        }}
+                      >
+                        {isLeftHalf ? '←' : '→'} {distX}px
+                      </div>
+                    </div>
+                    <div
+                      className="drop-text-indicator"
+                      style={{ left: cxScreen, top: cyScreen }}
+                    >
+                      <div className="drop-text-crosshair" />
+                      <span className="drop-text-badge">
+                        {dropTextPreview.snapV && dropTextPreview.snapH === 'center'
+                          ? 'Chính giữa'
+                          : dropTextPreview.snapV
+                            ? 'Giữa ngang'
+                            : dropTextPreview.snapH === 'center'
+                              ? 'Giữa dọc'
+                              : dropTextPreview.snapH === 'top100'
+                                ? 'Trên 100px'
+                                : dropTextPreview.snapH === 'bottom100'
+                                  ? 'Dưới 100px'
+                                  : 'Thả chữ tại đây'}
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
 
               {/* Interactive Windows Photos-style Crop Box Overlay */}
               {isCropMode && (
@@ -1330,64 +1448,135 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 </div>
               )}
 
-              {/* True seamless WYSIWYG inline text editor (no popup box — edits directly over styled canvas text!) */}
-              {isInlineEditing && selectedLayer && activeMetrics && (
-                <textarea
-                  ref={inlineRef}
-                  className="inline-text-editor-seamless"
-                  spellCheck={false}
-                  wrap={selectedLayer.maxWidthRatio ? 'soft' : 'off'}
-                  style={{
-                    left: activeMetrics.cx * effectiveScale,
-                    top: activeMetrics.cy * effectiveScale,
-                    width: Math.max(
-                      60,
-                      (activeMetrics.textWidth +
-                        (selectedLayer.stroke.enabled
-                          ? (selectedLayer.stroke.width * activeMetrics.fontSize) / 100
-                          : 0)) *
-                        effectiveScale +
-                        6
-                    ),
-                    height: Math.max(
-                      activeMetrics.lineHeightPx * effectiveScale,
-                      (activeMetrics.textHeight +
-                        (selectedLayer.stroke.enabled
-                          ? (selectedLayer.stroke.width * activeMetrics.fontSize) / 100
-                          : 0)) *
-                        effectiveScale +
-                        4
-                    ),
-                    transform: `translate(-50%, -50%) rotate(${selectedLayer.rotation}deg)`,
-                    fontFamily: `"${selectedLayer.fontFamily}", "Segoe UI", Arial, sans-serif`,
-                    fontSize: activeMetrics.fontSize * effectiveScale,
-                    fontWeight: selectedLayer.bold ? 700 : 400,
-                    fontStyle: selectedLayer.italic ? 'italic' : 'normal',
-                    lineHeight: selectedLayer.lineHeight,
-                    letterSpacing: `${selectedLayer.letterSpacing * activeMetrics.fontSize * effectiveScale}px`,
-                    textAlign: selectedLayer.align,
-                    caretColor:
-                      selectedLayer.color.toLowerCase() === '#ffffff' ||
-                      selectedLayer.color.toLowerCase() === '#fff'
-                        ? '#38bdf8'
-                        : selectedLayer.color,
-                  }}
-                  value={selectedLayer.text}
-                  onChange={(e) => onUpdateLayerLive(selectedLayer.id, { text: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onEndInlineEdit();
-                    }
-                  }}
-                  onBlur={() => {
-                    onCommitHistory(undefined, 'Sửa nội dung chữ');
-                    onEndInlineEdit();
-                  }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                />
-              )}
+              {/* True seamless WYSIWYG inline text editor with bold high-contrast custom caret! */}
+              {isInlineEditing && selectedLayer && activeMetrics && (() => {
+                const edW = Math.max(
+                  60,
+                  (activeMetrics.textWidth +
+                    (selectedLayer.stroke.enabled
+                      ? (selectedLayer.stroke.width * activeMetrics.fontSize) / 100
+                      : 0)) *
+                    effectiveScale +
+                    6
+                );
+                const edH = Math.max(
+                  activeMetrics.lineHeightPx * effectiveScale,
+                  (activeMetrics.textHeight +
+                    (selectedLayer.stroke.enabled
+                      ? (selectedLayer.stroke.width * activeMetrics.fontSize) / 100
+                      : 0)) *
+                    effectiveScale +
+                    4
+                );
+                const edFontFamily = `"${selectedLayer.fontFamily}", "Segoe UI", Arial, sans-serif`;
+                const edFontSize = activeMetrics.fontSize * effectiveScale;
+                const edFontWeight = selectedLayer.bold ? 700 : 400;
+                const edFontStyle = selectedLayer.italic ? 'italic' : 'normal';
+                const edLetterSpacing = `${selectedLayer.letterSpacing * activeMetrics.fontSize * effectiveScale}px`;
+                const syncCaret = (el: HTMLTextAreaElement | null) => {
+                  const mirror = caretMirrorRef.current;
+                  if (!el || !mirror) return;
+                  const idx = el.selectionEnd ?? el.value.length;
+                  const before = el.value.slice(0, idx);
+                  mirror.textContent = '';
+                  const spanBefore = document.createElement('span');
+                  spanBefore.textContent = before;
+                  const marker = document.createElement('span');
+                  marker.textContent = '\u200b';
+                  mirror.appendChild(spanBefore);
+                  mirror.appendChild(marker);
+                  const mRect = mirror.getBoundingClientRect();
+                  const kRect = marker.getBoundingClientRect();
+                  setCaretPos({
+                    left: kRect.left - mRect.left,
+                    top: kRect.top - mRect.top,
+                    height: Math.max(12, Math.min(edFontSize * 1.25, kRect.height || edFontSize * 1.1)),
+                  });
+                };
+
+                return (
+                  <div
+                    className="inline-editor-wrap"
+                    style={{
+                      left: activeMetrics.cx * effectiveScale,
+                      top: activeMetrics.cy * effectiveScale,
+                      width: edW,
+                      height: edH,
+                      transform: `translate(-50%, -50%) rotate(${selectedLayer.rotation}deg)`,
+                    }}
+                  >
+                    <textarea
+                      ref={inlineRef}
+                      className="inline-text-editor-seamless"
+                      spellCheck={false}
+                      wrap={selectedLayer.maxWidthRatio ? 'soft' : 'off'}
+                      style={{
+                        left: 0,
+                        top: 0,
+                        width: '100%',
+                        height: '100%',
+                        transform: 'none',
+                        fontFamily: edFontFamily,
+                        fontSize: edFontSize,
+                        fontWeight: edFontWeight,
+                        fontStyle: edFontStyle,
+                        lineHeight: selectedLayer.lineHeight,
+                        letterSpacing: edLetterSpacing,
+                        textAlign: selectedLayer.align,
+                        caretColor: 'transparent',
+                      }}
+                      value={selectedLayer.text}
+                      onChange={(e) => {
+                        onUpdateLayerLive(selectedLayer.id, { text: e.target.value });
+                        requestAnimationFrame(() => syncCaret(inlineRef.current));
+                      }}
+                      onSelect={() => syncCaret(inlineRef.current)}
+                      onKeyUp={() => syncCaret(inlineRef.current)}
+                      onClick={() => syncCaret(inlineRef.current)}
+                      onFocus={() => requestAnimationFrame(() => syncCaret(inlineRef.current))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setCaretPos(null);
+                          onEndInlineEdit();
+                        }
+                      }}
+                      onBlur={() => {
+                        setCaretPos(null);
+                        onCommitHistory(undefined, 'Sửa nội dung chữ');
+                        onEndInlineEdit();
+                      }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                    />
+                    <div
+                      ref={caretMirrorRef}
+                      className="inline-caret-mirror"
+                      aria-hidden="true"
+                      style={{
+                        fontFamily: edFontFamily,
+                        fontSize: edFontSize,
+                        fontWeight: edFontWeight,
+                        fontStyle: edFontStyle,
+                        lineHeight: selectedLayer.lineHeight,
+                        letterSpacing: edLetterSpacing,
+                        textAlign: selectedLayer.align,
+                        whiteSpace: selectedLayer.maxWidthRatio ? 'pre-wrap' : 'pre',
+                      }}
+                    />
+                    {caretPos && (
+                      <div
+                        className="inline-bold-caret"
+                        style={{
+                          left: caretPos.left,
+                          top: caretPos.top,
+                          height: caretPos.height,
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
               </div>
 
               {/* Adjacent Next Photo sliding in from the right */}

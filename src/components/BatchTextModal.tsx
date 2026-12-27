@@ -586,18 +586,19 @@ export const BatchTextModal: React.FC<BatchTextModalProps> = ({
                   </span>
                 </div>
               </div>
-              <div className="bm-scope-list">
+              <div className="bm-scope-row">
                 {(
                   [
-                    { id: 'all', label: `Tất cả ảnh (${counts.all})` },
-                    { id: 'has-text', label: `Chỉ ảnh có edit text (${counts.withText})` },
-                    { id: 'no-text', label: `Chỉ ảnh chưa có text (${counts.noText})` },
+                    { id: 'all', label: `Tất cả (${counts.all})` },
+                    { id: 'has-text', label: `Có edit text (${counts.withText})` },
+                    { id: 'no-text', label: `Chưa có text (${counts.noText})` },
                   ] as Array<{ id: BatchScope; label: string }>
                 ).map((s) => (
                   <button
                     key={s.id}
                     type="button"
                     className={`bm-scope-btn ${scope === s.id ? 'is-active' : ''}`}
+                    style={{ textAlign: 'center', padding: '5px 8px', fontSize: 11 }}
                     onClick={() => setScope(s.id)}
                   >
                     {s.label}

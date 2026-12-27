@@ -1,4 +1,5 @@
 import {
+  AudioLoopMode,
   VideoAspectRatio,
   VideoExportFormat,
   VideoExportQuality,
@@ -18,6 +19,8 @@ export interface PersistedAudioMeta {
   startTime: number;
   trimStart: number;
   duration: number;
+  loopMode?: AudioLoopMode;
+  loopCount?: number;
   volume: number;
   fadeIn: number;
   fadeOut: number;
@@ -28,6 +31,7 @@ export interface PersistedVideoSession {
   aspect: VideoAspectRatio;
   fitMode: VideoFitMode;
   transition: VideoTransition;
+  transitionDuration?: number;
   mediaFilter: 'all' | 'has-text' | 'unused';
   binTab: 'photos' | 'audio';
   pxPerSec: number;

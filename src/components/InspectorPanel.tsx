@@ -6,6 +6,8 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Crop,
   Eye,
@@ -24,11 +26,13 @@ import {
   Save,
   SlidersHorizontal,
   Sparkles,
+  Tag,
   Trash2,
   Type,
   Underline,
 } from 'lucide-react';
 import { EditHistoryEntry, ImageAdjustments, ImageTransform, TextAlign, TextLayer } from '../types';
+import { isBatchLayerId } from '../utils/batchCode';
 import { buildCssFilterString, isDefaultAdjustments, PHOTO_COLOR_PRESETS } from '../utils/colorPresets';
 import { CROP_ASPECT_PRESETS, getOutputDimensions, isDefaultTransform } from '../utils/imageTransform';
 import { QUICK_STYLE_PRESETS, StylePreset } from '../utils/defaults';
@@ -91,17 +95,84 @@ interface InspectorPanelProps {
   onRestoreOriginal: () => void;
 }
 
-const ALIGN_POINTS: Array<{ x: number; y: number; label: string; hAlign: TextAlign }> = [
-  { x: 0.18, y: 0.12, label: 'Trên trái', hAlign: 'left' },
-  { x: 0.5, y: 0.12, label: 'Trên giữa', hAlign: 'center' },
-  { x: 0.82, y: 0.12, label: 'Trên phải', hAlign: 'right' },
-  { x: 0.18, y: 0.5, label: 'Giữa trái', hAlign: 'left' },
-  { x: 0.5, y: 0.5, label: 'Chính giữa', hAlign: 'center' },
-  { x: 0.82, y: 0.5, label: 'Giữa phải', hAlign: 'right' },
-  { x: 0.18, y: 0.86, label: 'Dưới trái', hAlign: 'left' },
-  { x: 0.5, y: 0.86, label: 'Dưới giữa', hAlign: 'center' },
-  { x: 0.82, y: 0.86, label: 'Dưới phải', hAlign: 'right' },
+const ALIGN_POINTS: Array<{ x: number; y: number; label: string; short: string; hAlign: TextAlign }> = [
+  { x: 0.14, y: 0.1, label: 'Trên trái', short: '↖', hAlign: 'left' },
+  { x: 0.5, y: 0.1, label: 'Trên giữa', short: '↑', hAlign: 'center' },
+  { x: 0.86, y: 0.1, label: 'Trên phải', short: '↗', hAlign: 'right' },
+  { x: 0.14, y: 0.5, label: 'Giữa trái', short: '←', hAlign: 'left' },
+  { x: 0.5, y: 0.5, label: 'Chính giữa', short: '•', hAlign: 'center' },
+  { x: 0.86, y: 0.5, label: 'Giữa phải', short: '→', hAlign: 'right' },
+  { x: 0.14, y: 0.9, label: 'Dưới trái', short: '↙', hAlign: 'left' },
+  { x: 0.5, y: 0.9, label: 'Dưới giữa', short: '↓', hAlign: 'center' },
+  { x: 0.86, y: 0.9, label: 'Dưới phải', short: '↘', hAlign: 'right' },
 ];
+
+const CUSTOM_POS_STORAGE_KEY = 'hado:custom-quick-positions:v1';
+
+interface CustomQuickPosition {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  align: TextAlign;
+}
+
+function loadCustomQuickPositions(): CustomQuickPosition[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_POS_STORAGE_KEY);
+    if (!raw) return [];
+    const p = JSON.parse(raw);
+    return Array.isArray(p) ? p : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomQuickPositions(list: CustomQuickPosition[]) {
+  try {
+    localStorage.setItem(CUSTOM_POS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+const INSPECTOR_COLLAPSE_KEY = 'hado:inspector-collapse:v1';
+
+interface InspectorCollapseState {
+  presets: boolean;
+  typography: boolean;
+  stroke: boolean;
+  shadow: boolean;
+  bg: boolean;
+  position: boolean;
+}
+
+const DEFAULT_COLLAPSE: InspectorCollapseState = {
+  presets: false, // collapsed by default per user feedback (less frequently used)
+  typography: false, // collapsed by default per user feedback
+  stroke: true,
+  shadow: true,
+  bg: true,
+  position: false,
+};
+
+function loadInspectorCollapse(): InspectorCollapseState {
+  try {
+    const raw = localStorage.getItem(INSPECTOR_COLLAPSE_KEY);
+    if (!raw) return DEFAULT_COLLAPSE;
+    const p = JSON.parse(raw);
+    return {
+      presets: typeof p.presets === 'boolean' ? p.presets : DEFAULT_COLLAPSE.presets,
+      typography: typeof p.typography === 'boolean' ? p.typography : DEFAULT_COLLAPSE.typography,
+      stroke: typeof p.stroke === 'boolean' ? p.stroke : DEFAULT_COLLAPSE.stroke,
+      shadow: typeof p.shadow === 'boolean' ? p.shadow : DEFAULT_COLLAPSE.shadow,
+      bg: typeof p.bg === 'boolean' ? p.bg : DEFAULT_COLLAPSE.bg,
+      position: typeof p.position === 'boolean' ? p.position : DEFAULT_COLLAPSE.position,
+    };
+  } catch {
+    return DEFAULT_COLLAPSE;
+  }
+}
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   width,
@@ -158,10 +229,34 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onCopyPrevStyle,
   onRestoreOriginal,
 }) => {
-  const [strokeExpanded, setStrokeExpanded] = useState(true);
-  const [shadowExpanded, setShadowExpanded] = useState(true);
-  const [bgExpanded, setBgExpanded] = useState(true);
+  const [collapse, setCollapse] = useState<InspectorCollapseState>(loadInspectorCollapse);
+  const toggleSection = (key: keyof InspectorCollapseState) => {
+    setCollapse((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(INSPECTOR_COLLAPSE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const [isSplitting, setIsSplitting] = useState(false);
+  const [customPositions, setCustomPositions] = useState<CustomQuickPosition[]>(loadCustomQuickPositions);
+  const [addingPos, setAddingPos] = useState(false);
+  const [newPosName, setNewPosName] = useState('');
+  const [editingPositions, setEditingPositions] = useState(false);
+  const [renamingPosId, setRenamingPosId] = useState<string | null>(null);
+  const [renamingPosDraft, setRenamingPosDraft] = useState('');
+
+  const persistCustomPositions = (next: CustomQuickPosition[]) => {
+    setCustomPositions(next);
+    saveCustomQuickPositions(next);
+  };
+
+  // Strictly separate main caption layers from Brand / Batch SKU layers!
+  const mainLayers = layers.filter((item) => !isBatchLayerId(item.id));
+  const batchLayers = layers.filter((item) => isBatchLayerId(item.id));
   const [editingPresets, setEditingPresets] = useState(false);
   const [addingPreset, setAddingPreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
@@ -596,7 +691,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div className="section-header">
             <div className="section-title" style={{ whiteSpace: 'nowrap' }}>
               <Layers size={13} />
-              Lớp chữ ({layers.length})
+              Lớp chữ ({mainLayers.length})
             </div>
             <button
               type="button"
@@ -609,14 +704,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </button>
           </div>
 
-          {layers.length === 0 ? (
+          {mainLayers.length === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 2px', textAlign: 'center' }}>
               Chưa có chữ trên ảnh này. Nhấn <span className="kbd">T</span> để thêm nhanh.
             </div>
           ) : (
             <div className="layer-list">
-              {[...layers].reverse().map((item, revIdx) => {
-                const origIdx = layers.length - 1 - revIdx;
+              {[...mainLayers].reverse().map((item, revIdx) => {
+                const origIdx = mainLayers.length - 1 - revIdx;
                 const isSelected = item.id === selectedLayer?.id;
                 return (
                   <div
@@ -641,7 +736,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         type="button"
                         className="tiny-btn"
                         title="Đưa lên trên"
-                        disabled={origIdx === layers.length - 1}
+                        disabled={origIdx === mainLayers.length - 1}
                         onClick={() => onMoveLayerOrder(item.id, 'up')}
                       >
                         <ArrowUp size={12} />
@@ -678,7 +773,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
           )}
 
-          {hasPrevStyle && layers.length === 0 && (
+          {batchLayers.length > 0 && (
+            <div className="batch-layer-isolated">
+              <div className="batch-layer-iso-head">
+                <Tag size={10.5} />
+                <span>Mã / Brand (riêng • không ảnh hưởng ↑)</span>
+              </div>
+              {batchLayers.map((b) => (
+                <div key={b.id} className="batch-layer-iso-row">
+                  <span className="batch-layer-iso-text" title={b.text}>
+                    {b.text.replace(/\s+/g, ' ').trim()}
+                  </span>
+                  <button
+                    type="button"
+                    className="tiny-btn"
+                    title={b.visible ? 'Ẩn mã/brand' : 'Hiện mã/brand'}
+                    onClick={() => onUpdateLayer(b.id, { visible: !b.visible }, true)}
+                  >
+                    {b.visible ? <Eye size={11} /> : <EyeOff size={11} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="tiny-btn danger"
+                    title="Xoá riêng mã/brand trên ảnh này"
+                    onClick={() => onDeleteLayer(b.id)}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {hasPrevStyle && mainLayers.length === 0 && (
             <button
               type="button"
               className="btn btn-sm"
@@ -741,19 +868,291 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               />
             </section>
 
-            {/* Quick Style Presets (add, rename, update from current layer, delete) */}
+            {/* Quick Text Position Preset Tool (with create/edit/delete custom positions!) */}
             <section className="panel-section">
               <div className="section-header">
                 <span className="section-title" style={{ whiteSpace: 'nowrap' }}>
-                  <Sparkles size={12} />
-                  Mẫu nhanh
+                  Vị trí nhanh
                 </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                  <span style={{ fontSize: 10, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', marginRight: 2 }}>
+                    {Math.round(l.x * 100)}%,{Math.round(l.y * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    className={`tiny-btn ${addingPos ? 'is-active-tint' : ''}`}
+                    title="Lưu vị trí hiện tại thành nút vị trí nhanh mới"
+                    onClick={() => {
+                      setAddingPos((v) => !v);
+                      setNewPosName('');
+                    }}
+                  >
+                    <Plus size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`tiny-btn ${editingPositions ? 'is-active-tint' : ''}`}
+                    title={editingPositions ? 'Xong chỉnh sửa vị trí' : 'Đổi tên / cập nhật / xoá vị trí đã lưu'}
+                    disabled={customPositions.length === 0 && !editingPositions}
+                    onClick={() => {
+                      setEditingPositions((v) => !v);
+                      setRenamingPosId(null);
+                    }}
+                  >
+                    <Pencil size={11.5} />
+                  </button>
+                </div>
+              </div>
+
+              {addingPos && (
+                <div className="preset-add-row">
+                  <input
+                    type="text"
+                    className="input-text"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    autoFocus
+                    spellCheck={false}
+                    placeholder="Tên vị trí (vd: Giá góc dưới)..."
+                    value={newPosName}
+                    onChange={(e) => setNewPosName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newPosName.trim()) {
+                        e.preventDefault();
+                        persistCustomPositions([
+                          ...customPositions,
+                          {
+                            id: `pos-${Date.now()}`,
+                            label: newPosName.trim(),
+                            x: l.x,
+                            y: l.y,
+                            align: l.align,
+                          },
+                        ]);
+                        setNewPosName('');
+                        setAddingPos(false);
+                      } else if (e.key === 'Escape') {
+                        setAddingPos(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                    disabled={!newPosName.trim()}
+                    onClick={() => {
+                      persistCustomPositions([
+                        ...customPositions,
+                        {
+                          id: `pos-${Date.now()}`,
+                          label: newPosName.trim(),
+                          x: l.x,
+                          y: l.y,
+                          align: l.align,
+                        },
+                      ]);
+                      setNewPosName('');
+                      setAddingPos(false);
+                    }}
+                  >
+                    Lưu
+                  </button>
+                </div>
+              )}
+
+              <div className="quick-pos-wrap">
+                <div className="quick-pos-grid" title="Chọn nhanh 9 vị trí trên ảnh">
+                  {ALIGN_POINTS.map((p) => {
+                    const isActive = Math.abs(l.x - p.x) < 0.04 && Math.abs(l.y - p.y) < 0.04;
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        className={`quick-pos-btn ${isActive ? 'is-active' : ''}`}
+                        title={p.label}
+                        onClick={() =>
+                          onUpdateLayer(l.id, { x: p.x, y: p.y, align: p.hAlign }, true, `Đặt vị trí: ${p.label}`)
+                        }
+                      >
+                        <span className="quick-pos-glyph">{p.short}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="quick-pos-chips">
+                  {(() => {
+                    const refH = outDims?.height || naturalHeight || 1200;
+                    const top100Y = Math.max(0.03, Math.min(0.45, 100 / refH));
+                    const bot100Y = Math.max(0.55, Math.min(0.97, 1 - 100 / refH));
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          className={`quick-pos-pill ${Math.abs(l.y - top100Y) < 0.015 ? 'is-active' : ''}`}
+                          onClick={() => onUpdateLayer(l.id, { y: top100Y }, true, 'Cách trên 100px')}
+                          title="Căn mép trên cách 100px (khớp đường gióng ảnh)"
+                        >
+                          Trên 100px
+                        </button>
+                        <button
+                          type="button"
+                          className={`quick-pos-pill ${Math.abs(l.y - bot100Y) < 0.015 ? 'is-active' : ''}`}
+                          onClick={() => onUpdateLayer(l.id, { y: bot100Y }, true, 'Cách dưới 100px')}
+                          title="Căn mép dưới cách 100px (khớp đường gióng ảnh)"
+                        >
+                          Dưới 100px
+                        </button>
+                        <button
+                          type="button"
+                          className={`quick-pos-pill ${Math.abs(l.x - 0.5) < 0.015 ? 'is-active' : ''}`}
+                          onClick={() => onUpdateLayer(l.id, { x: 0.5, align: 'center' }, true, 'Căn giữa ngang')}
+                        >
+                          Giữa ngang
+                        </button>
+                        <button
+                          type="button"
+                          className={`quick-pos-pill ${Math.abs(l.y - 0.5) < 0.015 ? 'is-active' : ''}`}
+                          onClick={() => onUpdateLayer(l.id, { y: 0.5 }, true, 'Căn giữa dọc')}
+                        >
+                          Giữa dọc
+                        </button>
+                      </>
+                    );
+                  })()}
+                </div>
+              </div>
+
+              {customPositions.length > 0 && (
+                <div className="quick-pos-custom-grid">
+                  {customPositions.map((cp) => {
+                    const isActive = Math.abs(l.x - cp.x) < 0.015 && Math.abs(l.y - cp.y) < 0.015;
+                    if (editingPositions && renamingPosId === cp.id) {
+                      return (
+                        <input
+                          key={cp.id}
+                          type="text"
+                          className="input-text"
+                          style={{ height: 26, fontSize: 10.5, padding: '0 6px' }}
+                          autoFocus
+                          value={renamingPosDraft}
+                          onChange={(e) => setRenamingPosDraft(e.target.value)}
+                          onBlur={() => {
+                            if (renamingPosDraft.trim()) {
+                              persistCustomPositions(
+                                customPositions.map((item) =>
+                                  item.id === cp.id ? { ...item, label: renamingPosDraft.trim() } : item
+                                )
+                              );
+                            }
+                            setRenamingPosId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (renamingPosDraft.trim()) {
+                                persistCustomPositions(
+                                  customPositions.map((item) =>
+                                    item.id === cp.id ? { ...item, label: renamingPosDraft.trim() } : item
+                                  )
+                                );
+                              }
+                              setRenamingPosId(null);
+                            } else if (e.key === 'Escape') {
+                              setRenamingPosId(null);
+                            }
+                          }}
+                        />
+                      );
+                    }
+                    return (
+                      <div key={cp.id} className={`preset-chip-wrap ${editingPositions ? 'is-edit-mode' : ''}`}>
+                        <button
+                          type="button"
+                          className={`quick-pos-pill ${isActive ? 'is-active' : ''}`}
+                          style={{ width: '100%' }}
+                          title={
+                            editingPositions
+                              ? 'Bấm để đổi tên vị trí này'
+                              : `${cp.label} (X ${Math.round(cp.x * 100)}%, Y ${Math.round(cp.y * 100)}%)`
+                          }
+                          onClick={() => {
+                            if (editingPositions) {
+                              setRenamingPosId(cp.id);
+                              setRenamingPosDraft(cp.label);
+                            } else {
+                              onUpdateLayer(
+                                l.id,
+                                { x: cp.x, y: cp.y, align: cp.align },
+                                true,
+                                `Vị trí: ${cp.label}`
+                              );
+                            }
+                          }}
+                        >
+                          {cp.label}
+                        </button>
+                        {editingPositions && (
+                          <div className="preset-chip-tools">
+                            <button
+                              type="button"
+                              className="preset-mini-btn"
+                              title="Cập nhật toạ độ hiện tại cho vị trí này"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                persistCustomPositions(
+                                  customPositions.map((item) =>
+                                    item.id === cp.id
+                                      ? { ...item, x: l.x, y: l.y, align: l.align }
+                                      : item
+                                  )
+                                );
+                              }}
+                            >
+                              <RefreshCw size={9} />
+                            </button>
+                            <button
+                              type="button"
+                              className="preset-mini-btn danger"
+                              title={`Xoá "${cp.label}"`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                persistCustomPositions(customPositions.filter((item) => item.id !== cp.id));
+                              }}
+                            >
+                              <Trash2 size={9} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Quick Style Presets (collapsible accordion) */}
+            <section className="panel-section">
+              <div className="section-header">
+                <button
+                  type="button"
+                  className="section-title section-collapse-btn"
+                  onClick={() => toggleSection('presets')}
+                  aria-expanded={collapse.presets}
+                >
+                  {collapse.presets ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <Sparkles size={12} />
+                  <span>Mẫu nhanh</span>
+                  {!collapse.presets && (
+                    <span className="section-meta-badge">{stylePresets.length}</span>
+                  )}
+                </button>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                   <button
                     type="button"
                     className={`tiny-btn ${addingPreset ? 'is-active-tint' : ''}`}
                     title="Lưu kiểu chữ đang chọn thành mẫu nhanh mới"
                     onClick={() => {
+                      if (!collapse.presets) toggleSection('presets');
                       setAddingPreset((v) => !v);
                       setNewPresetName('');
                     }}
@@ -765,6 +1164,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     className={`tiny-btn ${editingPresets ? 'is-active-tint' : ''}`}
                     title={editingPresets ? 'Xong chỉnh sửa mẫu' : 'Sửa tên / cập nhật / xoá mẫu nhanh'}
                     onClick={() => {
+                      if (!collapse.presets) toggleSection('presets');
                       setEditingPresets((v) => !v);
                       setRenamingPresetId(null);
                     }}
@@ -783,6 +1183,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
               </div>
 
+              {collapse.presets && (
+                <>
               {addingPreset && (
                 <div className="preset-add-row">
                   <input
@@ -941,12 +1343,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   Khôi phục {QUICK_STYLE_PRESETS.length} mẫu gốc
                 </button>
               )}
+                </>
+              )}
             </section>
 
-            {/* Typography */}
+            {/* Typography (collapsible accordion) */}
             <section className="panel-section">
-              <span className="section-title">Kiểu chữ</span>
+              <div className="section-header">
+                <button
+                  type="button"
+                  className="section-title section-collapse-btn"
+                  onClick={() => toggleSection('typography')}
+                  aria-expanded={collapse.typography}
+                >
+                  {collapse.typography ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Kiểu chữ</span>
+                </button>
+                {!collapse.typography && (
+                  <span className="section-meta-inline" title={`${l.fontFamily} • ${l.color}`}>
+                    {l.fontFamily} •{' '}
+                    {Math.round(
+                      l.fontSizeRatio *
+                        (naturalWidth && naturalHeight ? Math.min(naturalWidth, naturalHeight) : 1000)
+                    )}
+                    px
+                  </span>
+                )}
+              </div>
 
+              {collapse.typography && (
+                <>
               <FontPicker
                 fonts={fonts}
                 value={l.fontFamily}
@@ -1135,6 +1561,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   />
                 </div>
               </div>
+                </>
+              )}
             </section>
 
             {/* Stroke Effect */}
@@ -1142,10 +1570,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="section-header">
                 <button
                   type="button"
-                  className="section-title"
-                  onClick={() => setStrokeExpanded((v) => !v)}
+                  className="section-title section-collapse-btn"
+                  onClick={() => toggleSection('stroke')}
                 >
-                  Viền chữ (Stroke)
+                  {collapse.stroke ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Viền chữ (Stroke)</span>
                 </button>
                 <div
                   className={`switch ${l.stroke.enabled ? 'is-on' : ''}`}
@@ -1156,7 +1585,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   }
                 />
               </div>
-              {l.stroke.enabled && strokeExpanded && (
+              {l.stroke.enabled && collapse.stroke && (
                 <div className="field-row">
                   <div className="color-chip">
                     <input
@@ -1197,10 +1626,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="section-header">
                 <button
                   type="button"
-                  className="section-title"
-                  onClick={() => setShadowExpanded((v) => !v)}
+                  className="section-title section-collapse-btn"
+                  onClick={() => toggleSection('shadow')}
                 >
-                  Đổ bóng (Shadow)
+                  {collapse.shadow ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Đổ bóng (Shadow)</span>
                 </button>
                 <div
                   className={`switch ${l.shadow.enabled ? 'is-on' : ''}`}
@@ -1211,7 +1641,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   }
                 />
               </div>
-              {l.shadow.enabled && shadowExpanded && (
+              {l.shadow.enabled && collapse.shadow && (
                 <>
                   <div className="field-row">
                     <div className="color-chip">
@@ -1313,10 +1743,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="section-header">
                 <button
                   type="button"
-                  className="section-title"
-                  onClick={() => setBgExpanded((v) => !v)}
+                  className="section-title section-collapse-btn"
+                  onClick={() => toggleSection('bg')}
                 >
-                  Hộp nền (Background)
+                  {collapse.bg ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Hộp nền (Background)</span>
                 </button>
                 <div
                   className={`switch ${l.background.enabled ? 'is-on' : ''}`}
@@ -1331,7 +1762,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   }
                 />
               </div>
-              {l.background.enabled && bgExpanded && (
+              {l.background.enabled && collapse.bg && (
                 <>
                   <div className="field-row">
                     <div className="color-chip">
@@ -1430,31 +1861,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               )}
             </section>
 
-            {/* Position & Rotation */}
+            {/* Fine Position & Rotation (collapsible) */}
             <section className="panel-section">
               <div className="section-header">
-                <span className="section-title">Vị trí & Xoay</span>
+                <button
+                  type="button"
+                  className="section-title section-collapse-btn"
+                  onClick={() => toggleSection('position')}
+                  aria-expanded={collapse.position}
+                >
+                  {collapse.position ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Tinh chỉnh vị trí & Xoay</span>
+                </button>
                 <button
                   type="button"
                   className="btn btn-sm btn-ghost"
                   style={{ height: 22, padding: '0 6px', fontSize: 11 }}
                   onClick={() => onUpdateLayer(l.id, { rotation: 0 }, true)}
                 >
-                  Đặt xoay 0°
+                  {l.rotation.toFixed(0)}°
                 </button>
               </div>
+              {collapse.position && (
               <div className="field-row" style={{ alignItems: 'center' }}>
-                <div className="align-grid" title="Căn nhanh 9 vị trí">
-                  {ALIGN_POINTS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      className="align-dot-btn"
-                      title={p.label}
-                      onClick={() => onUpdateLayer(l.id, { x: p.x, y: p.y }, true)}
-                    />
-                  ))}
-                </div>
                 <div className="field-col" style={{ gap: 6 }}>
                   <div className="field-row">
                     <div className="field-col">
@@ -1505,6 +1934,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 </div>
               </div>
+              )}
             </section>
 
             {/* Restore Original */}

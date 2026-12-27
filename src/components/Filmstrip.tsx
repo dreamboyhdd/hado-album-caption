@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, EyeOff, Film, ImagePlus, LayoutGrid, PenLine, Trash2 } from 'lucide-react';
+import { Check, EyeOff, FileSignature, Film, ImagePlus, LayoutGrid, PaintRoller, PenLine, Tag, Trash2 } from 'lucide-react';
 import { AlbumImageInfo, ImageEditState } from '../types';
 import { buildAlbumImageUrl } from '../utils/canvasRenderer';
 
@@ -20,6 +20,9 @@ interface FilmstripProps {
   onRemoveFromAlbum: (index: number) => void;
   onRequestDeleteImage: (index: number) => void;
   onOpenGallery: () => void;
+  onOpenBatchText: () => void;
+  onOpenRenameModal: () => void;
+  onOpenApplyStyle: () => void;
   onOpenVideoMaker: () => void;
 }
 
@@ -38,6 +41,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   onRemoveFromAlbum,
   onRequestDeleteImage,
   onOpenGallery,
+  onOpenBatchText,
+  onOpenRenameModal,
+  onOpenApplyStyle,
   onOpenVideoMaker,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -331,10 +337,40 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             className="filmstrip-sort-btn"
             onClick={onOpenGallery}
             disabled={images.length === 0}
-            title="Mở trang Gallery để kéo thả sắp xếp & đổi tên tiền tố số thứ tự"
+            title="Mở trang Gallery để kéo thả sắp xếp & tự đổi tên theo quy tắc"
           >
             <LayoutGrid size={12.5} />
             <span>Sắp xếp ảnh</span>
+          </button>
+          <button
+            type="button"
+            className="filmstrip-sort-btn is-batch"
+            onClick={onOpenBatchText}
+            disabled={images.length === 0}
+            title="Thêm text / đánh mã sản phẩm & brand hàng loạt lên ảnh"
+          >
+            <Tag size={12.5} />
+            <span>Đánh mã / Brand</span>
+          </button>
+          <button
+            type="button"
+            className="filmstrip-sort-btn is-rename"
+            onClick={onOpenRenameModal}
+            disabled={images.length === 0}
+            title="Mở thiết lập quy tắc & đổi tên ảnh hàng loạt"
+          >
+            <FileSignature size={12.5} />
+            <span>Đổi tên ảnh</span>
+          </button>
+          <button
+            type="button"
+            className="filmstrip-sort-btn is-style"
+            onClick={onOpenApplyStyle}
+            disabled={images.length === 0}
+            title="Áp dụng toàn bộ style chữ sang các ảnh khác (có tuỳ chọn bỏ qua chữ Brand/Mã)"
+          >
+            <PaintRoller size={12.5} />
+            <span>Áp dụng style</span>
           </button>
           <button
             type="button"

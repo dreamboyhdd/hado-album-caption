@@ -502,6 +502,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { label: 'Hoàn tác / Làm lại (Undo / Redo)', combos: [['Ctrl', 'Z'], ['Ctrl', 'Y']] },
       { label: 'Sao chép / Dán lớp chữ', combos: [['Ctrl', 'C'], ['Ctrl', 'V']] },
+      { label: 'Giảm / Tăng cỡ chữ (±2 px)', combos: [['Ctrl', '['], ['Ctrl', ']']] },
       { label: 'Di chuyển tinh chỉnh chữ', combos: [['Shift', 'Mũi tên']] },
     ],
   },

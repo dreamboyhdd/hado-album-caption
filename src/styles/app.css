@@ -3205,6 +3205,21 @@ input[type="range"]::-webkit-slider-thumb:hover {
   cursor: default;
 }
 
+.filmstrip-sort-btn.is-batch:hover:not(:disabled) {
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.filmstrip-sort-btn.is-rename:hover:not(:disabled) {
+  border-color: rgba(167, 139, 250, 0.55);
+  color: #ddd6fe;
+}
+
+.filmstrip-sort-btn.is-style:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
 .filmstrip-sort-btn.is-video:hover:not(:disabled) {
   border-color: rgba(52, 211, 153, 0.5);
   color: #a7f3d0;
@@ -3408,7 +3423,8 @@ body.is-electron .vm-topbar .gal-seg {
 }
 
 .vm-photo-card.is-used {
-  border-color: rgba(52, 211, 153, 0.5);
+  border: 2px solid #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
 }
 
 .vm-photo-card img {
@@ -4253,19 +4269,21 @@ body.is-electron .vm-topbar .gal-seg {
    Batch Text / SKU Code Rules Modal
    ========================================================= */
 .modal-card.bm-modal {
-  max-width: 720px;
+  max-width: 1080px;
+  width: 96vw;
 }
 
 .bm-body {
-  gap: 14px;
-  max-height: 76vh;
+  gap: 10px;
+  max-height: 82vh;
+  padding: 12px 14px;
 }
 
 .bm-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
+  gap: 6px;
+  padding: 9px 10px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--border-subtle);
@@ -4481,8 +4499,14 @@ body.is-electron .vm-topbar .gal-seg {
 
 .bm-split-row {
   display: grid;
-  grid-template-columns: 1fr 1.25fr;
+  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.72fr);
   gap: 10px;
+}
+
+.bm-scope-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .bm-scope-list {
@@ -4512,13 +4536,14 @@ body.is-electron .vm-topbar .gal-seg {
 
 .bm-preview-stage {
   width: 100%;
-  max-height: 220px;
+  min-height: 300px;
+  max-height: 440px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #0a0c10;
   border-radius: 8px;
-  padding: 4px;
+  padding: 6px;
   border: 1px solid var(--border-subtle);
   overflow: hidden;
 }
@@ -4526,7 +4551,7 @@ body.is-electron .vm-topbar .gal-seg {
 .bm-mini-preview {
   position: relative;
   max-width: 100%;
-  max-height: 210px;
+  max-height: 426px;
   width: auto;
   height: 100%;
   border-radius: 6px;
@@ -5856,4 +5881,383 @@ body.is-gallery-dragging * {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+/* =========================================================
+   AlbumRenameModal Live Preview List
+   ========================================================= */
+.rename-preview-list {
+  max-height: 196px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: rgba(10, 13, 19, 0.72);
+  display: flex;
+  flex-direction: column;
+}
+
+.rename-preview-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.rename-preview-row:last-child {
+  border-bottom: none;
+}
+
+.rename-preview-idx {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+
+.rename-preview-old {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rename-preview-arrow {
+  color: var(--text-muted);
+  text-align: center;
+  font-size: 11px;
+}
+
+.rename-preview-new {
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rename-preview-row.is-changed .rename-preview-new {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+/* =========================================================
+   InspectorPanel Collapsible Accordions & Quick Positions
+   ========================================================= */
+.section-collapse-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text-secondary);
+  transition: color 0.12s ease;
+  text-align: left;
+  min-width: 0;
+}
+
+.section-collapse-btn:hover {
+  color: var(--text-primary);
+}
+
+.section-meta-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.section-meta-inline {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-pos-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.quick-pos-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  width: 96px;
+  flex-shrink: 0;
+}
+
+.quick-pos-btn {
+  height: 26px;
+  border-radius: 5px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.quick-pos-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #fff;
+}
+
+.quick-pos-btn.is-active {
+  background: var(--accent);
+  border-color: #60a5fa;
+  color: #fff;
+}
+
+.quick-pos-glyph {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.quick-pos-chips {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.quick-pos-pill {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.quick-pos-pill:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #e0f2fe;
+}
+
+.quick-pos-pill.is-active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #38bdf8;
+  color: #bae6fd;
+  font-weight: 600;
+}
+
+/* =========================================================
+   VideoMaker Audio Loop & Smart Sync Controls
+   ========================================================= */
+.vm-hint-inline {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.vm-loop-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vm-loop-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-loop-count-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.vm-loop-input {
+  width: 56px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.vm-loop-total {
+  color: #6ee7b7;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-sync-warn {
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+  font-size: 11px;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vm-waveform-tiles {
+  position: absolute;
+  inset: 0 8px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.vm-wave-tile {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+
+.vm-wave-tile.is-repeat {
+  border-left: 1.5px dashed rgba(236, 253, 245, 0.6);
+  background: rgba(5, 150, 105, 0.12);
+}
+
+.vm-wave-loop-tag {
+  position: absolute;
+  left: 4px;
+  bottom: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  color: rgba(236, 253, 245, 0.85);
+  background: rgba(6, 78, 59, 0.72);
+  padding: 0 4px;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.vm-audio-loop-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(6, 78, 59, 0.9);
+  border: 1px solid rgba(110, 231, 183, 0.55);
+  color: #a7f3d0;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+/* =========================================================
+   Bold Custom Inline Caret (WYSIWYG Canvas Text Editor)
+   ========================================================= */
+.inline-editor-wrap {
+  position: absolute;
+  z-index: 25;
+}
+
+.inline-caret-mirror {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  visibility: hidden;
+  padding: 0;
+  margin: 0;
+  border: 1.5px solid transparent;
+  overflow: hidden;
+}
+
+.inline-bold-caret {
+  position: absolute;
+  width: 3px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: #22d3ee;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85), 0 0 7px rgba(34, 211, 238, 0.85);
+  pointer-events: none;
+  animation: hado-caret-blink 0.95s steps(2, start) infinite;
+}
+
+@keyframes hado-caret-blink {
+  0%, 50% { opacity: 1; }
+  51%, 100% { opacity: 0.12; }
+}
+
+/* =========================================================
+   Isolated Brand / Batch Layer Footer (outside Lớp chữ)
+   ========================================================= */
+.batch-layer-isolated {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px dashed rgba(251, 191, 36, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.batch-layer-iso-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fde68a;
+  text-transform: uppercase;
+}
+
+.batch-layer-iso-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #fef3c7;
+}
+
+.batch-layer-iso-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Custom saved Quick Position pills in InspectorPanel */
+.quick-pos-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-subtle);
 }

@@ -31,8 +31,13 @@ import {
   saveVideoSession,
 } from '../utils/videoSessionStore';
 import {
+  AudioLoopMode,
   AudioTrackClip,
   bakePhotoSourceCanvas,
+  computeAudioCycleCount,
+  computeEffectiveAudioDuration,
+  computeSmartSync,
+  DEFAULT_TRANSITION_DURATION,
   exportVideoWebM,
   extractWaveformPeaks,
   formatTimecode,
@@ -40,6 +45,7 @@ import {
   QUALITY_PRESETS,
   renderVideoFrame,
   resolveVideoDims,
+  scheduleLoopedAudioPlayback,
   VideoAspectRatio,
   VideoClip,
   VideoExportFormat,
@@ -118,6 +124,9 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
   const [aspect, setAspect] = useState<VideoAspectRatio>(initS?.aspect ?? '9:16');
   const [fitMode, setFitMode] = useState<VideoFitMode>(initS?.fitMode ?? 'blur-fit');
   const [transition, setTransition] = useState<VideoTransition>(initS?.transition ?? 'fade');
+  const [transitionDuration, setTransitionDuration] = useState<number>(
+    initS?.transitionDuration ?? DEFAULT_TRANSITION_DURATION
+  );
   const [pxPerSec, setPxPerSec] = useState<number>(initS?.pxPerSec ?? 88);
   const [layout, setLayout] = useState<VmLayout>(loadVmLayout);
   const [resizingHandle, setResizingHandle] = useState<'left' | 'right' | 'bottom' | null>(null);
@@ -200,7 +209,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
   const playStartWallRef = useRef<number>(0);
   const playStartTimeRef = useRef<number>(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const audioSrcRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioSrcsRef = useRef<AudioBufferSourceNode[]>([]);
   const exportAbortRef = useRef<AbortController | null>(null);
 
   const allPhotos = useMemo(() => [...photos, ...extraPhotos], [photos, extraPhotos]);
@@ -218,10 +227,27 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     [clips]
   );
 
+  const effectiveAudioDuration = useMemo(
+    () => computeEffectiveAudioDuration(audioClip, totalVideoDuration),
+    [audioClip, totalVideoDuration]
+  );
+
+  const audioCycleCount = useMemo(
+    () => computeAudioCycleCount(audioClip, effectiveAudioDuration),
+    [audioClip, effectiveAudioDuration]
+  );
+
   const totalTimelineDuration = useMemo(() => {
-    const audioEnd = audioClip ? audioClip.startTime + audioClip.duration : 0;
+    const audioEnd = audioClip ? audioClip.startTime + effectiveAudioDuration : 0;
     return Math.max(totalVideoDuration, audioEnd, 5);
-  }, [totalVideoDuration, audioClip]);
+  }, [totalVideoDuration, audioClip, effectiveAudioDuration]);
+
+  const smartSuggestion = useMemo(() => {
+    if (!audioClip || clips.length === 0) return null;
+    const rawPerPhoto = effectiveAudioDuration / clips.length;
+    if (rawPerPhoto >= 0.8) return null;
+    return computeSmartSync(audioClip.duration, clips.length, 1.0, 4.0);
+  }, [audioClip, clips.length, effectiveAudioDuration]);
 
   const filteredPhotos = useMemo(() => {
     if (mediaFilter === 'has-text') return allPhotos.filter((p) => p.hasText);
@@ -278,18 +304,21 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       currentTime,
       bakedMapRef.current,
       fitMode,
-      transition
+      transition,
+      transitionDuration
     );
-  }, [aspect, clips, currentTime, fitMode, transition, bakedTick]);
+  }, [aspect, clips, currentTime, fitMode, transition, transitionDuration, bakedTick]);
 
   // Stop live audio preview safely
   const stopAudioPreview = useCallback(() => {
-    try {
-      audioSrcRef.current?.stop();
-    } catch {
-      // ignore
+    for (const s of audioSrcsRef.current) {
+      try {
+        s.stop();
+      } catch {
+        // ignore
+      }
     }
-    audioSrcRef.current = null;
+    audioSrcsRef.current = [];
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
@@ -327,6 +356,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       aspect,
       fitMode,
       transition,
+      transitionDuration,
       mediaFilter,
       binTab,
       pxPerSec,
@@ -343,6 +373,8 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             startTime: audioClip.startTime,
             trimStart: audioClip.trimStart,
             duration: audioClip.duration,
+            loopMode: audioClip.loopMode,
+            loopCount: audioClip.loopCount,
             volume: audioClip.volume,
             fadeIn: audioClip.fadeIn,
             fadeOut: audioClip.fadeOut,
@@ -356,6 +388,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     aspect,
     fitMode,
     transition,
+    transitionDuration,
     mediaFilter,
     binTab,
     pxPerSec,
@@ -415,6 +448,8 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
           startTime: Math.max(0, savedAudioMeta.startTime),
           trimStart: Math.max(0, Math.min(buffer.duration - 0.5, savedAudioMeta.trimStart)),
           duration: Math.max(0.5, Math.min(buffer.duration, savedAudioMeta.duration)),
+          loopMode: savedAudioMeta.loopMode ?? 'once',
+          loopCount: Math.max(1, Math.min(30, savedAudioMeta.loopCount ?? 2)),
           volume: savedAudioMeta.volume,
           fadeIn: savedAudioMeta.fadeIn,
           fadeOut: savedAudioMeta.fadeOut,
@@ -575,35 +610,22 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     playStartWallRef.current = performance.now();
 
     if (audioClip && !isMuted) {
-      const audioEnd = audioClip.startTime + audioClip.duration;
+      const audioEnd = audioClip.startTime + effectiveAudioDuration;
       if (startT < audioEnd) {
         try {
           const actx = new AudioContext();
-          const gain = actx.createGain();
-          const src = actx.createBufferSource();
-          src.buffer = audioClip.buffer;
-          src.connect(gain);
-          gain.connect(actx.destination);
-
-          const delay = Math.max(0, audioClip.startTime - startT);
-          const skip = Math.max(0, startT - audioClip.startTime);
-          const offsetInBuf = audioClip.trimStart + skip;
-          const remaining = Math.min(
-            audioClip.duration - skip,
-            Math.max(0, audioClip.buffer.duration - offsetInBuf)
+          const scheduled = scheduleLoopedAudioPlayback(
+            actx,
+            actx.destination,
+            audioClip,
+            dur,
+            startT
           );
-          if (remaining > 0.02) {
-            const now = actx.currentTime + delay;
-            const vol = Math.max(0.001, audioClip.volume);
-            gain.gain.setValueAtTime(vol, now);
-            const fadeOutStart = now + Math.max(0, remaining - audioClip.fadeOut);
-            if (audioClip.fadeOut > 0 && fadeOutStart > now) {
-              gain.gain.setValueAtTime(vol, fadeOutStart);
-              gain.gain.linearRampToValueAtTime(0.0001, now + remaining);
-            }
-            src.start(now, offsetInBuf, remaining);
+          if (scheduled.sources.length > 0) {
             audioCtxRef.current = actx;
-            audioSrcRef.current = src;
+            audioSrcsRef.current = scheduled.sources;
+          } else {
+            actx.close().catch(() => {});
           }
         } catch {
           // ignore Web Audio failure
@@ -721,6 +743,10 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     const clamped = Math.max(MIN_CLIP_DURATION, Math.min(MAX_CLIP_DURATION, Math.round(duration * 100) / 100));
     setGlobalClipDur(clamped);
     setClips((prev) => prev.map((c) => ({ ...c, duration: clamped })));
+    // Auto-cap transition duration cleanly to <= 25% of clip length so transitions never look sluggish on short clips!
+    setTransitionDuration((td) =>
+      Math.min(td, Math.max(0.05, Math.round(clamped * 0.25 * 20) / 20))
+    );
   };
 
   const handleAudioUpload = async (file: File) => {
@@ -738,6 +764,8 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
         startTime: 0,
         trimStart: 0,
         duration: Math.max(0.5, buffer.duration),
+        loopMode: 'once',
+        loopCount: 2,
         volume: 0.9,
         fadeIn: 0.3,
         fadeOut: 0.8,
@@ -750,23 +778,63 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     }
   };
 
-  // Classic CapCut helper: fit audio duration to total photos duration
+  // Classic CapCut helper: fit audio duration to total photos duration (auto-loop if short, auto-trim if long)
   const handleTrimAudioToVideo = () => {
     if (!audioClip || totalVideoDuration <= 0) return;
-    const maxLen = Math.max(0.5, audioClip.buffer.duration - audioClip.trimStart);
-    const targetLen = Math.max(0.5, Math.min(maxLen, totalVideoDuration - audioClip.startTime));
-    setAudioClip((prev) => (prev ? { ...prev, duration: Math.round(targetLen * 100) / 100 } : prev));
+    const avail = Math.max(0.5, totalVideoDuration - audioClip.startTime);
+    if (audioClip.duration < avail - 0.1) {
+      setAudioClip((prev) => (prev ? { ...prev, loopMode: 'auto-loop' } : prev));
+    } else {
+      const maxLen = Math.max(0.5, audioClip.buffer.duration - audioClip.trimStart);
+      const targetLen = Math.max(0.5, Math.min(maxLen, avail));
+      setAudioClip((prev) =>
+        prev ? { ...prev, loopMode: 'auto-trim', duration: Math.round(targetLen * 100) / 100 } : prev
+      );
+    }
   };
 
-  // Classic CapCut helper: spread all photos evenly across audio track length (exact 0.01s precision)
+  // Classic CapCut helper: spread all photos evenly across effective (looped) audio track length
   const handleMatchPhotosToAudio = () => {
     if (!audioClip || clips.length === 0) return;
+    const targetDur =
+      audioClip.loopMode === 'auto-loop' || audioClip.loopMode === 'auto-trim'
+        ? computeEffectiveAudioDuration(audioClip, totalVideoDuration)
+        : effectiveAudioDuration;
     const perPhoto = Math.max(
       MIN_CLIP_DURATION,
-      Math.min(MAX_CLIP_DURATION, Math.round((audioClip.duration / clips.length) * 100) / 100)
+      Math.min(MAX_CLIP_DURATION, Math.round((targetDur / clips.length) * 100) / 100)
     );
     setGlobalClipDur(perPhoto);
     setClips((prev) => prev.map((c) => ({ ...c, duration: perPhoto })));
+    // Always scale transition duration immediately so UI & preview match short clips cleanly!
+    setTransitionDuration((td) =>
+      Math.min(td, Math.max(0.05, Math.round(perPhoto * 0.25 * 20) / 20))
+    );
+  };
+
+  // CapCut Smart Balance: automatically loops short audio enough times so every photo & transition runs smoothly!
+  const handleSmartBalance = () => {
+    if (!audioClip || clips.length === 0) return;
+    const plan = computeSmartSync(audioClip.duration, clips.length, 1.0, 4.0);
+    setAudioClip((prev) =>
+      prev ? { ...prev, loopMode: plan.loopMode, loopCount: plan.loopCount } : prev
+    );
+    setGlobalClipDur(plan.perPhoto);
+    setClips((prev) => prev.map((c) => ({ ...c, duration: plan.perPhoto })));
+    // Keep transition safely proportional
+    setTransitionDuration((td) => Math.min(td, Math.max(0.15, Math.round(plan.perPhoto * 0.35 * 20) / 20)));
+  };
+
+  const handleSetAudioLoopMode = (mode: AudioLoopMode, count?: number) => {
+    setAudioClip((prev) =>
+      prev
+        ? {
+            ...prev,
+            loopMode: mode,
+            loopCount: count !== undefined ? Math.max(1, Math.min(30, count)) : prev.loopCount,
+          }
+        : prev
+    );
   };
 
   // Scrub playhead by clicking or dragging on the time ruler
@@ -902,6 +970,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
         aspect,
         fitMode,
         transition,
+        transitionDuration,
         format: exportFormat,
         quality: exportQuality,
         fps: exportFps,
@@ -1293,17 +1362,47 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                     </button>
                   </div>
                   <div className="vm-audio-card-meta">
-                    Độ dài gốc: {formatTimecode(audioClip.buffer.duration)} • Đang dùng:{' '}
-                    {formatTimecode(audioClip.duration)}
+                    1 vòng: {formatTimecode(audioClip.duration)} / gốc {formatTimecode(audioClip.buffer.duration)}
+                    <br />
+                    Tổng phát: <strong>{formatTimecode(effectiveAudioDuration)}</strong>{' '}
+                    {audioCycleCount > 1.02 && (
+                      <span className="vm-loop-pill">×{audioCycleCount.toFixed(audioCycleCount % 1 === 0 ? 0 : 1)}</span>
+                    )}
+                  </div>
+                  <div className="vm-loop-btn-row">
+                    {(
+                      [
+                        { id: 'once', label: '1×', count: 1 },
+                        { id: 'count', label: '2×', count: 2 },
+                        { id: 'count', label: '3×', count: 3 },
+                        { id: 'auto-loop', label: 'Tự lặp', count: undefined },
+                        { id: 'auto-trim', label: 'Tự cắt', count: undefined },
+                      ] as const
+                    ).map((opt) => {
+                      const active =
+                        opt.id === 'count'
+                          ? audioClip.loopMode === 'count' && audioClip.loopCount === opt.count
+                          : audioClip.loopMode === opt.id;
+                      return (
+                        <button
+                          key={`${opt.id}-${opt.label}`}
+                          type="button"
+                          className={`vm-chip ${active ? 'is-active' : ''}`}
+                          onClick={() => handleSetAudioLoopMode(opt.id, opt.count)}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
                   </div>
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-sm vm-btn-fit-music"
                     style={{ width: '100%' }}
-                    onClick={handleTrimAudioToVideo}
-                    disabled={totalVideoDuration <= 0}
+                    onClick={handleSmartBalance}
+                    disabled={clips.length === 0}
                   >
-                    Cắt nhạc khớp tổng ảnh ({formatTimecode(totalVideoDuration)})
+                    Tự cân bằng ảnh & nhạc
                   </button>
                 </div>
               )}
@@ -1402,14 +1501,47 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                 className="gallery-sep-select"
               >
                 <option value="fade">Mờ dần (Fade)</option>
-                <option value="zoom">Zoom nhẹ (Ken Burns)</option>
+                <option value="zoom">Zoom vào (Ken Burns)</option>
+                <option value="zoom-out">Zoom ra nhẹ</option>
+                <option value="slide-left">Trượt sang trái</option>
+                <option value="slide-right">Trượt sang phải</option>
                 <option value="none">Không hiệu ứng</option>
               </select>
             </label>
+            {(transition === 'fade' || transition === 'slide-left' || transition === 'slide-right') && (() => {
+              const shortestClip =
+                clips.length > 0 ? Math.min(...clips.map((c) => c.duration)) : globalClipDur;
+              const effectiveTrans = Math.min(transitionDuration, Math.max(0.03, shortestClip * 0.3));
+              const isCapped = effectiveTrans < transitionDuration - 0.01;
+              return (
+                <div className="vm-field">
+                  <div className="vm-dur-all-head">
+                    <span>Thời lượng chuyển cảnh</span>
+                    <span className="vm-dur-all-val">
+                      {transitionDuration.toFixed(2)}s
+                      {isCapped ? ` (≈${effectiveTrans.toFixed(2)}s)` : ''}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={1.2}
+                    step={0.05}
+                    value={transitionDuration}
+                    onChange={(e) => setTransitionDuration(Number(e.target.value))}
+                  />
+                  <small className="vm-hint-inline">
+                    {isCapped
+                      ? `Tự rút gọn còn ${effectiveTrans.toFixed(2)}s/clip để khớp clip ngắn (${shortestClip.toFixed(2)}s).`
+                      : 'Tự giới hạn ≤ 30% độ dài clip để không bị giật/đứng.'}
+                  </small>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="vm-insp-section">
-            <div className="vm-insp-title">Thời lượng tất cả ảnh</div>
+            <div className="vm-insp-title">Thời lượng & Đồng bộ nhạc</div>
             <div className="vm-field">
               <div className="vm-dur-all-head">
                 <span>Mỗi ảnh</span>
@@ -1434,23 +1566,127 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             </button>
             {audioClip && clips.length > 0 && (
               <>
+                <div className="vm-field" style={{ marginTop: 2 }}>
+                  <div className="vm-dur-all-head">
+                    <span>Chế độ lặp nhạc</span>
+                    <span className="vm-loop-pill">
+                      {audioClip.loopMode === 'auto-loop'
+                        ? `Tự lặp (${audioCycleCount.toFixed(1)}×)`
+                        : audioClip.loopMode === 'auto-trim'
+                          ? 'Tự cắt vừa ảnh'
+                          : audioClip.loopMode === 'count'
+                            ? `Lặp ${audioClip.loopCount}×`
+                            : '1 lần'}
+                    </span>
+                  </div>
+                  <div className="vm-loop-btn-row">
+                    <button
+                      type="button"
+                      className={`vm-chip ${audioClip.loopMode === 'once' ? 'is-active' : ''}`}
+                      onClick={() => handleSetAudioLoopMode('once', 1)}
+                    >
+                      1×
+                    </button>
+                    <button
+                      type="button"
+                      className={`vm-chip ${
+                        audioClip.loopMode === 'count' && audioClip.loopCount === 2 ? 'is-active' : ''
+                      }`}
+                      onClick={() => handleSetAudioLoopMode('count', 2)}
+                    >
+                      2×
+                    </button>
+                    <button
+                      type="button"
+                      className={`vm-chip ${
+                        audioClip.loopMode === 'count' && audioClip.loopCount === 3 ? 'is-active' : ''
+                      }`}
+                      onClick={() => handleSetAudioLoopMode('count', 3)}
+                    >
+                      3×
+                    </button>
+                    <button
+                      type="button"
+                      className={`vm-chip ${audioClip.loopMode === 'auto-loop' ? 'is-active' : ''}`}
+                      onClick={() => handleSetAudioLoopMode('auto-loop')}
+                      title="Tự động lặp bài nhạc vừa khít tổng thời lượng ảnh"
+                    >
+                      Tự lặp
+                    </button>
+                    <button
+                      type="button"
+                      className={`vm-chip ${audioClip.loopMode === 'auto-trim' ? 'is-active' : ''}`}
+                      onClick={() => handleSetAudioLoopMode('auto-trim')}
+                      title="Tự cắt ngắn bài nhạc vừa tổng thời lượng ảnh"
+                    >
+                      Tự cắt
+                    </button>
+                  </div>
+                  {audioClip.loopMode === 'count' && (
+                    <div className="vm-loop-count-row">
+                      <span>Số lần lặp:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        className="vm-loop-input"
+                        value={audioClip.loopCount}
+                        onChange={(e) =>
+                          handleSetAudioLoopMode('count', Number(e.target.value) || 1)
+                        }
+                      />
+                      <span className="vm-loop-total">
+                        = {formatTimecode(effectiveAudioDuration)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {smartSuggestion && (
+                  <div className="vm-sync-warn">
+                    <div>
+                      Nhạc hơi ngắn cho <strong>{clips.length} ảnh</strong> (chỉ{' '}
+                      {(effectiveAudioDuration / clips.length).toFixed(2)}s/ảnh).
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm vm-btn-fit-music"
+                      style={{ width: '100%' }}
+                      onClick={handleSmartBalance}
+                    >
+                      Cân bằng: lặp {smartSuggestion.loopCount}× ({smartSuggestion.perPhoto.toFixed(2)}s/ảnh)
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   className="btn btn-sm vm-btn-fit-music"
-                  onClick={handleMatchPhotosToAudio}
+                  onClick={handleSmartBalance}
+                  title="Tự tính số lần lặp nhạc & thời lượng mỗi ảnh hợp lý (≥ 1s/ảnh)"
                 >
-                  <Music size={12} />
-                  <span>
-                    Vừa bài nhạc (
-                    {Math.max(
-                      MIN_CLIP_DURATION,
-                      Math.min(MAX_CLIP_DURATION, audioClip.duration / clips.length)
-                    ).toFixed(2)}
-                    s/ảnh)
-                  </span>
+                  Cân bằng tự động (ảnh + nhạc)
                 </button>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleMatchPhotosToAudio}
+                    title="Chia đều ảnh vừa tổng thời lượng nhạc hiện tại (đã tính lặp)"
+                  >
+                    Ảnh khớp nhạc
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleTrimAudioToVideo}
+                    title="Tự lặp nếu nhạc ngắn hơn hoặc cắt nếu nhạc dài hơn ảnh"
+                  >
+                    Nhạc vừa ảnh
+                  </button>
+                </div>
                 <div className="vm-fit-meta">
-                  Nhạc: <strong>{formatTimecode(audioClip.duration)}</strong> • Ảnh:{' '}
+                  Nhạc: <strong>{formatTimecode(effectiveAudioDuration)}</strong> • Ảnh:{' '}
                   <strong>{formatTimecode(totalVideoDuration)}</strong>
                 </div>
               </>
@@ -1563,8 +1799,27 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             <span className="vm-tl-label">Timeline</span>
             {audioClip && (
               <>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={handleSmartBalance}
+                  disabled={clips.length === 0}
+                >
+                  Cân bằng tự động
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() =>
+                    handleSetAudioLoopMode(
+                      audioClip.loopMode === 'auto-loop' ? 'once' : 'auto-loop'
+                    )
+                  }
+                >
+                  {audioClip.loopMode === 'auto-loop' ? 'Đang tự lặp nhạc' : 'Tự lặp nhạc'}
+                </button>
                 <button type="button" className="btn btn-sm btn-ghost" onClick={handleTrimAudioToVideo}>
-                  Cắt nhạc khớp ảnh
+                  Nhạc vừa ảnh
                 </button>
                 <button
                   type="button"
@@ -1572,7 +1827,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                   disabled={clips.length === 0}
                   onClick={handleMatchPhotosToAudio}
                 >
-                  Chia đều ảnh theo nhạc
+                  Ảnh khớp nhạc
                 </button>
               </>
             )}
@@ -1783,68 +2038,104 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                   >
                     + Kéo thả hoặc bấm để thêm âm thanh / ảnh từ bên ngoài (MP3, WAV, M4A, JPG, PNG…)
                   </button>
-                ) : (
-                  <div
-                    className={`vm-audio-clip ${selectedAudio ? 'is-selected' : ''}`}
-                    style={{
-                      left: audioClip.startTime * pxPerSec,
-                      width: Math.max(36, audioClip.duration * pxPerSec),
-                    }}
-                    onPointerDown={(e) => startAudioDrag('move', e)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setSelectedAudio(true);
-                      setSelectedClipId(null);
-                      openVmMenu({ kind: 'audio', x: e.clientX, y: e.clientY }, 230, 180);
-                    }}
-                    title="Kéo thân để dời vị trí • Kéo 2 cạnh trái/phải để cắt chiều dài âm thanh • Chuột phải mở menu"
-                  >
+                ) : (() => {
+                  const effDur = effectiveAudioDuration;
+                  const cycleDur = Math.max(0.1, audioClip.duration);
+                  const totalWidthPx = Math.max(36, effDur * pxPerSec);
+                  const cycleWidthPx = Math.max(12, cycleDur * pxPerSec);
+                  const cycleTiles = Math.min(30, Math.max(1, Math.ceil(effDur / cycleDur)));
+                  const isLooped = cycleTiles > 1 || effDur > cycleDur + 0.05;
+
+                  return (
                     <div
-                      className="vm-audio-handle is-left"
-                      onPointerDown={(e) => startAudioDrag('trim-left', e)}
-                      title="Kéo để cắt phần đầu âm thanh"
-                    />
-                    <svg
-                      className="vm-waveform"
-                      viewBox={`0 0 ${audioClip.peaks.length} 40`}
-                      preserveAspectRatio="none"
+                      className={`vm-audio-clip ${selectedAudio ? 'is-selected' : ''} ${
+                        isLooped ? 'is-looped' : ''
+                      }`}
+                      style={{
+                        left: audioClip.startTime * pxPerSec,
+                        width: totalWidthPx,
+                      }}
+                      onPointerDown={(e) => startAudioDrag('move', e)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setSelectedAudio(true);
+                        setSelectedClipId(null);
+                        openVmMenu({ kind: 'audio', x: e.clientX, y: e.clientY }, 230, 180);
+                      }}
+                      title={`Kéo thân để dời vị trí • Kéo 2 cạnh trái/phải để cắt 1 vòng nhạc • Chuột phải mở menu\nTổng phát: ${effDur.toFixed(1)}s (${audioCycleCount.toFixed(1)}×)`}
                     >
-                      {audioClip.peaks.map((peak, i) => {
-                        const frac = i / audioClip.peaks.length;
-                        const timeInBuf = frac * audioClip.buffer.duration;
-                        if (
-                          timeInBuf < audioClip.trimStart ||
-                          timeInBuf > audioClip.trimStart + audioClip.duration
-                        ) {
-                          return null;
-                        }
-                        const remapped =
-                          ((timeInBuf - audioClip.trimStart) / audioClip.duration) *
-                          audioClip.peaks.length;
-                        const h = Math.max(2, peak * 34);
-                        return (
-                          <rect
-                            key={i}
-                            x={remapped}
-                            y={(40 - h) / 2}
-                            width={0.65}
-                            height={h}
-                            rx={0.3}
-                          />
-                        );
-                      })}
-                    </svg>
-                    <span className="vm-audio-label">
-                      {audioClip.name} • {audioClip.duration.toFixed(1)}s
-                    </span>
-                    <div
-                      className="vm-audio-handle is-right"
-                      onPointerDown={(e) => startAudioDrag('trim-right', e)}
-                      title="Kéo để cắt chiều dài âm thanh"
-                    />
-                  </div>
-                )}
+                      <div
+                        className="vm-audio-handle is-left"
+                        onPointerDown={(e) => startAudioDrag('trim-left', e)}
+                        title="Kéo để cắt phần đầu âm thanh"
+                      />
+                      {/* Repeating waveform tiles per loop cycle */}
+                      <div className="vm-waveform-tiles">
+                        {Array.from({ length: cycleTiles }).map((_, tileIdx) => {
+                          const tileStart = tileIdx * cycleDur;
+                          const tileDur = Math.min(cycleDur, Math.max(0, effDur - tileStart));
+                          const tileW = Math.min(cycleWidthPx, tileDur * pxPerSec);
+                          return (
+                            <div
+                              key={tileIdx}
+                              className={`vm-wave-tile ${tileIdx > 0 ? 'is-repeat' : ''}`}
+                              style={{ left: tileStart * pxPerSec, width: tileW }}
+                            >
+                              <svg
+                                className="vm-waveform"
+                                style={{ inset: '2px 0', width: '100%', height: 'calc(100% - 4px)' }}
+                                viewBox={`0 0 ${audioClip.peaks.length} 40`}
+                                preserveAspectRatio="none"
+                              >
+                                {audioClip.peaks.map((peak, i) => {
+                                  const frac = i / audioClip.peaks.length;
+                                  const timeInBuf = frac * audioClip.buffer.duration;
+                                  if (
+                                    timeInBuf < audioClip.trimStart ||
+                                    timeInBuf > audioClip.trimStart + tileDur
+                                  ) {
+                                    return null;
+                                  }
+                                  const remapped =
+                                    ((timeInBuf - audioClip.trimStart) / Math.max(0.1, tileDur)) *
+                                    audioClip.peaks.length;
+                                  const h = Math.max(2, peak * 34);
+                                  return (
+                                    <rect
+                                      key={i}
+                                      x={remapped}
+                                      y={(40 - h) / 2}
+                                      width={0.65}
+                                      height={h}
+                                      rx={0.3}
+                                    />
+                                  );
+                                })}
+                              </svg>
+                              {tileIdx > 0 && tileW > 38 && (
+                                <span className="vm-wave-loop-tag">Lần {tileIdx + 1}</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <span className="vm-audio-label">
+                        {audioClip.name} • {effDur.toFixed(1)}s
+                        {audioCycleCount > 1.02 && (
+                          <span className="vm-audio-loop-badge">
+                            ×{audioCycleCount.toFixed(audioCycleCount % 1 === 0 ? 0 : 1)}
+                          </span>
+                        )}
+                      </span>
+                      <div
+                        className="vm-audio-handle is-right"
+                        onPointerDown={(e) => startAudioDrag('trim-right', e)}
+                        title="Kéo để cắt chiều dài 1 vòng âm thanh"
+                      />
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Vertical Playhead */}

@@ -15,7 +15,6 @@ import {
   RotateCcw,
   RotateCw,
   Settings,
-  Tag,
   X,
 } from 'lucide-react';
 import { GalleryItemSnapshot } from '../types';
@@ -27,7 +26,6 @@ import {
   BUILTIN_BATCH_RULES,
   getTodayDateStr,
 } from '../utils/batchCode';
-import { BatchTextModal } from './BatchTextModal';
 import {
   buildPrefixedName,
   ensureUniqueFileNames,
@@ -85,8 +83,6 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
   folderName,
   items,
   currentId,
-  fonts = [],
-  defaultFontFamily,
   albumRenameMode = 'prefix',
   albumRenameRule,
   albumRenameDate = '',
@@ -95,8 +91,6 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
   onApply,
   onSelectImage,
   onRotateImage,
-  onBatchApply,
-  onBatchDelete,
   onOpenRenameSettings,
   onPopOut,
   onClose,
@@ -105,7 +99,6 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
   const [gridSize, setGridSize] = useState<GridSize>('md');
   const [addPrefix, setAddPrefix] = useState<boolean>(true);
   const [separator, setSeparator] = useState<PrefixSeparator>('_');
-  const [showBatchModal, setShowBatchModal] = useState<boolean>(false);
   const [orderedIds, setOrderedIds] = useState<string[]>(() => items.map((i) => i.id));
   const [activeDrag, setActiveDrag] = useState<ActiveDragVisual | null>(null);
   const [applyPhase, setApplyPhase] = useState<'idle' | 'loading' | 'fading'>('idle');
@@ -757,21 +750,6 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
         </div>
 
         <div className="gallery-cmd-right">
-          {onBatchApply && onBatchDelete && (
-            <>
-              <button
-                type="button"
-                className="gal-btn gal-btn-subtle"
-                onClick={() => setShowBatchModal(true)}
-                disabled={orderedItems.length === 0}
-                title="Thêm text / đánh mã sản phẩm & brand hàng loạt theo bộ quy tắc"
-              >
-                <Tag size={13.5} />
-                <span>Đánh mã / Brand</span>
-              </button>
-              <span className="gal-divider" />
-            </>
-          )}
           <label className="gallery-prefix-check">
             <input
               type="checkbox"
@@ -1097,19 +1075,6 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
         >
           <span className="spinner gallery-loading-spinner" />
         </div>
-      )}
-
-      {/* Batch Text / SKU Code Modal */}
-      {showBatchModal && onBatchApply && onBatchDelete && (
-        <BatchTextModal
-          items={items}
-          orderedIds={orderedIds}
-          fonts={fonts}
-          defaultFontFamily={defaultFontFamily}
-          onApply={onBatchApply}
-          onDelete={onBatchDelete}
-          onClose={() => setShowBatchModal(false)}
-        />
       )}
 
       {/* Compact Windows-style bottom status strip */}

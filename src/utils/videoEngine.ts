@@ -4,7 +4,14 @@ import { getOutputDimensions, renderTransformedPhoto } from './imageTransform';
 
 export type VideoAspectRatio = '9:16' | '1:1' | '16:9' | 'original';
 export type VideoFitMode = 'cover' | 'blur-fit';
-export type VideoTransition = 'none' | 'fade' | 'zoom';
+export type VideoTransition =
+  | 'none'
+  | 'fade'
+  | 'zoom'
+  | 'zoom-out'
+  | 'slide-left'
+  | 'slide-right';
+export type AudioLoopMode = 'once' | 'count' | 'auto-loop' | 'auto-trim';
 export type VideoExportFormat = 'mp4' | 'webm-vp9' | 'webm-vp8';
 export type VideoExportQuality = '720p' | '1080p' | '1080p-hq';
 
@@ -91,10 +98,153 @@ export interface AudioTrackClip {
   peaks: number[];
   startTime: number; // offset on video timeline (seconds)
   trimStart: number; // offset inside source audio (seconds)
-  duration: number; // visible/playable length on timeline (seconds)
+  duration: number; // length of ONE cycle inside source audio (seconds)
+  loopMode: AudioLoopMode; // once | count | auto-loop | auto-trim
+  loopCount: number; // used when loopMode === 'count' (2, 3, 4...)
   volume: number; // 0..1
   fadeIn: number; // seconds
   fadeOut: number; // seconds
+}
+
+export const DEFAULT_TRANSITION_DURATION = 0.35;
+
+/**
+ * Total effective playback duration of the audio track on the timeline,
+ * accounting for loop mode (once / repeat N× / auto-loop / auto-trim).
+ */
+export function computeEffectiveAudioDuration(
+  audio: AudioTrackClip | null,
+  totalVideoDuration: number
+): number {
+  if (!audio) return 0;
+  const cycleDur = Math.max(0.1, audio.duration);
+  const availFromStart = Math.max(0, totalVideoDuration - audio.startTime);
+  if (audio.loopMode === 'count') {
+    return cycleDur * Math.max(1, Math.min(30, Math.round(audio.loopCount || 2)));
+  }
+  if (audio.loopMode === 'auto-loop') {
+    return availFromStart > 0 ? availFromStart : cycleDur;
+  }
+  if (audio.loopMode === 'auto-trim') {
+    return availFromStart > 0 ? Math.min(cycleDur, availFromStart) : cycleDur;
+  }
+  return cycleDur;
+}
+
+/**
+ * Number of cycles needed to span `effectiveDuration` (may be fractional for auto-loop).
+ */
+export function computeAudioCycleCount(
+  audio: AudioTrackClip | null,
+  effectiveDuration: number
+): number {
+  if (!audio || audio.duration <= 0) return 0;
+  return Math.max(0.01, effectiveDuration / audio.duration);
+}
+
+/**
+ * CapCut-style smart balance between audio cycle length and photo count.
+ * Guarantees every photo gets a comfortable visible duration (>= minComfortDur)
+ * so transitions never stall or rush too fast, even with 50+ photos & a 12s track!
+ */
+export function computeSmartSync(
+  cycleDuration: number,
+  clipCount: number,
+  minComfortDur = 1.0,
+  maxComfortDur = 4.0
+): { loopCount: number; loopMode: AudioLoopMode; perPhoto: number; totalAudioDur: number } {
+  if (clipCount <= 0 || cycleDuration <= 0) {
+    return { loopCount: 1, loopMode: 'once', perPhoto: 2.5, totalAudioDur: cycleDuration };
+  }
+  const rawPerPhoto = cycleDuration / clipCount;
+  if (rawPerPhoto < minComfortDur) {
+    // Track is too short for the number of photos -> auto-repeat N times cleanly
+    const targetMinTotal = clipCount * minComfortDur;
+    const neededLoops = Math.min(30, Math.max(2, Math.ceil(targetMinTotal / cycleDuration)));
+    const total = cycleDuration * neededLoops;
+    const perPhoto = Math.max(0.2, Math.min(15, Math.round((total / clipCount) * 100) / 100));
+    return { loopCount: neededLoops, loopMode: 'count', perPhoto, totalAudioDur: total };
+  }
+  if (rawPerPhoto > maxComfortDur) {
+    // Track is longer than needed -> cap per-photo gently & trim audio to fit photos
+    const total = clipCount * maxComfortDur;
+    return { loopCount: 1, loopMode: 'auto-trim', perPhoto: maxComfortDur, totalAudioDur: total };
+  }
+  const perPhoto = Math.max(0.2, Math.min(15, Math.round(rawPerPhoto * 100) / 100));
+  return { loopCount: 1, loopMode: 'once', perPhoto, totalAudioDur: cycleDuration };
+}
+
+/**
+ * Schedule seamless multi-cycle Web Audio playback starting at timeline time `startT`.
+ * Works identically for both Live Preview and Export MediaStream!
+ */
+export function scheduleLoopedAudioPlayback(
+  actx: AudioContext,
+  dest: AudioNode,
+  audio: AudioTrackClip,
+  totalVideoDuration: number,
+  startT: number,
+  volumeOverride?: number
+): { sources: AudioBufferSourceNode[]; gain: GainNode } {
+  const sources: AudioBufferSourceNode[] = [];
+  const gain = actx.createGain();
+  gain.connect(dest);
+
+  const effectiveDur = computeEffectiveAudioDuration(audio, totalVideoDuration);
+  const trackEnd = Math.min(totalVideoDuration > 0 ? totalVideoDuration : Infinity, audio.startTime + effectiveDur);
+  const totalRemaining = trackEnd - Math.max(startT, audio.startTime);
+  if (totalRemaining <= 0.02 || audio.buffer.duration <= 0.02) {
+    return { sources, gain };
+  }
+
+  const cycleLen = Math.max(0.1, Math.min(audio.duration, audio.buffer.duration - audio.trimStart));
+  const targetVol = Math.max(0.0001, Math.min(1, volumeOverride ?? audio.volume));
+  const baseDelay = Math.max(0, audio.startTime - startT);
+  const firstNow = actx.currentTime + baseDelay;
+  const elapsedIntoTrack = Math.max(0, startT - audio.startTime);
+
+  // Smooth fade-in only if starting near the beginning of the audio track
+  const fiRemaining = Math.max(0, audio.fadeIn - elapsedIntoTrack);
+  const fi = Math.min(fiRemaining, totalRemaining * 0.45);
+  const fo = Math.min(audio.fadeOut, totalRemaining * 0.45);
+
+  if (fi > 0.01) {
+    const startRatio = elapsedIntoTrack / Math.max(0.01, audio.fadeIn);
+    gain.gain.setValueAtTime(Math.max(0.0001, targetVol * startRatio), firstNow);
+    gain.gain.linearRampToValueAtTime(targetVol, firstNow + fi);
+  } else {
+    gain.gain.setValueAtTime(targetVol, firstNow);
+  }
+
+  if (fo > 0.01 && totalRemaining > fo) {
+    gain.gain.setValueAtTime(targetVol, firstNow + totalRemaining - fo);
+    gain.gain.linearRampToValueAtTime(0.0001, firstNow + totalRemaining);
+  }
+
+  // Schedule each cycle segment cleanly with zero gap
+  let cursorTimeline = Math.max(startT, audio.startTime);
+  let safety = 0;
+  while (cursorTimeline < trackEnd - 0.01 && safety < 60) {
+    safety += 1;
+    const posInTrack = cursorTimeline - audio.startTime;
+    const posInCycle = posInTrack % cycleLen;
+    const segDur = Math.min(cycleLen - posInCycle, trackEnd - cursorTimeline);
+    if (segDur <= 0.01) break;
+
+    const when = actx.currentTime + Math.max(0, cursorTimeline - startT);
+    const offset = Math.max(0, Math.min(audio.buffer.duration - 0.01, audio.trimStart + posInCycle));
+    const clampedDur = Math.min(segDur, Math.max(0.01, audio.buffer.duration - offset));
+
+    const src = actx.createBufferSource();
+    src.buffer = audio.buffer;
+    src.connect(gain);
+    src.start(when, offset, clampedDur);
+    sources.push(src);
+
+    cursorTimeline += segDur;
+  }
+
+  return { sources, gain };
 }
 
 export const ASPECT_DIMS: Record<Exclude<VideoAspectRatio, 'original'>, { w: number; h: number; label: string }> = {
@@ -265,6 +415,27 @@ function drawFittedImage(
   ctx.restore();
 }
 
+function easeOutCubic(t: number): number {
+  const u = 1 - Math.max(0, Math.min(1, t));
+  return 1 - u * u * u;
+}
+
+function drawFittedImageOffset(
+  ctx: CanvasRenderingContext2D,
+  drawable: HTMLCanvasElement,
+  canvasW: number,
+  canvasH: number,
+  fitMode: VideoFitMode,
+  offsetX: number,
+  zoomScale = 1,
+  alpha = 1
+) {
+  ctx.save();
+  ctx.translate(offsetX, 0);
+  drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, alpha);
+  ctx.restore();
+}
+
 export function renderVideoFrame(
   ctx: CanvasRenderingContext2D,
   canvasW: number,
@@ -273,7 +444,8 @@ export function renderVideoFrame(
   currentTime: number,
   bakedMap: Map<string, HTMLCanvasElement>,
   fitMode: VideoFitMode,
-  transition: VideoTransition
+  transition: VideoTransition,
+  transitionDuration = DEFAULT_TRANSITION_DURATION
 ) {
   ctx.fillStyle = '#07090d';
   ctx.fillRect(0, 0, canvasW, canvasH);
@@ -299,19 +471,45 @@ export function renderVideoFrame(
   if (!drawable) return;
 
   const progress = clip.duration > 0 ? localTime / clip.duration : 0;
-  const zoomScale = transition === 'zoom' ? 1 + progress * 0.08 : 1;
+  const zoomScale =
+    transition === 'zoom'
+      ? 1 + progress * 0.08
+      : transition === 'zoom-out'
+        ? 1.08 - progress * 0.08
+        : 1;
 
-  if (transition === 'fade' && activeIdx > 0) {
-    const fadeLen = Math.min(0.45, clip.duration * 0.35);
-    if (localTime < fadeLen) {
-      const prevClip = clips[activeIdx - 1];
+  // Safe auto-clamped transition length (never exceeds 30% of either adjacent clip!)
+  if (activeIdx > 0 && (transition === 'fade' || transition === 'slide-left' || transition === 'slide-right')) {
+    const prevClip = clips[activeIdx - 1];
+    const safeTrans = Math.min(
+      Math.max(0.03, transitionDuration),
+      clip.duration * 0.3,
+      prevClip.duration * 0.3
+    );
+    if (localTime < safeTrans) {
       const prevDrawable = bakedMap.get(prevClip.photoId);
-      const t = localTime / fadeLen;
-      if (prevDrawable) {
-        drawFittedImage(ctx, prevDrawable, canvasW, canvasH, fitMode, 1, 1);
+      const t = easeOutCubic(localTime / safeTrans);
+      if (transition === 'fade') {
+        if (prevDrawable) {
+          drawFittedImage(ctx, prevDrawable, canvasW, canvasH, fitMode, 1, 1);
+        }
+        drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, t);
+        return;
       }
-      drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, t);
-      return;
+      if (transition === 'slide-left') {
+        if (prevDrawable) {
+          drawFittedImageOffset(ctx, prevDrawable, canvasW, canvasH, fitMode, -canvasW * t, 1, 1);
+        }
+        drawFittedImageOffset(ctx, drawable, canvasW, canvasH, fitMode, canvasW * (1 - t), 1, 1);
+        return;
+      }
+      if (transition === 'slide-right') {
+        if (prevDrawable) {
+          drawFittedImageOffset(ctx, prevDrawable, canvasW, canvasH, fitMode, canvasW * t, 1, 1);
+        }
+        drawFittedImageOffset(ctx, drawable, canvasW, canvasH, fitMode, -canvasW * (1 - t), 1, 1);
+        return;
+      }
     }
   }
 
@@ -325,6 +523,7 @@ export async function exportVideoWebM(opts: {
   aspect: VideoAspectRatio;
   fitMode: VideoFitMode;
   transition: VideoTransition;
+  transitionDuration?: number;
   format?: VideoExportFormat;
   quality?: VideoExportQuality;
   fps?: number;
@@ -338,6 +537,7 @@ export async function exportVideoWebM(opts: {
   w = Math.max(2, w - (w % 2));
   h = Math.max(2, h - (h % 2));
   const fps = opts.fps ?? 30;
+  const transDur = opts.transitionDuration ?? DEFAULT_TRANSITION_DURATION;
   const totalDuration = opts.clips.reduce((sum, c) => sum + c.duration, 0);
   if (totalDuration <= 0) {
     throw new Error('Timeline chưa có ảnh nào để xuất video.');
@@ -351,39 +551,22 @@ export async function exportVideoWebM(opts: {
 
   const canvasStream = canvas.captureStream(fps);
   let audioCtx: AudioContext | null = null;
-  let audioSource: AudioBufferSourceNode | null = null;
+  let audioSources: AudioBufferSourceNode[] = [];
 
   const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
   if (opts.audioClip) {
     audioCtx = new AudioContext();
     const dest = audioCtx.createMediaStreamDestination();
-    const gain = audioCtx.createGain();
-    audioSource = audioCtx.createBufferSource();
-    audioSource.buffer = opts.audioClip.buffer;
-    audioSource.connect(gain);
-    gain.connect(dest);
-
-    const a = opts.audioClip;
-    const now = audioCtx.currentTime;
-    const startAt = now + Math.max(0, a.startTime);
-    const maxAvail = Math.max(0.05, a.buffer.duration - a.trimStart);
-    const playDur = Math.min(a.duration, maxAvail, Math.max(0.05, totalDuration - a.startTime));
-
-    if (a.startTime < totalDuration && playDur > 0.02) {
-      const targetVol = Math.max(0.001, Math.min(1, a.volume));
-      const fi = Math.min(a.fadeIn, playDur * 0.45);
-      const fo = Math.min(a.fadeOut, playDur * 0.45);
-
-      gain.gain.setValueAtTime(fi > 0 ? 0.0001 : targetVol, startAt);
-      if (fi > 0) {
-        gain.gain.linearRampToValueAtTime(targetVol, startAt + fi);
-      }
-      if (fo > 0) {
-        gain.gain.setValueAtTime(targetVol, startAt + playDur - fo);
-        gain.gain.linearRampToValueAtTime(0.0001, startAt + playDur);
-      }
-      audioSource.start(startAt, a.trimStart, playDur);
+    const scheduled = scheduleLoopedAudioPlayback(
+      audioCtx,
+      dest,
+      opts.audioClip,
+      totalDuration,
+      0
+    );
+    audioSources = scheduled.sources;
+    if (audioSources.length > 0) {
       combinedTracks.push(...dest.stream.getAudioTracks());
     }
   }
@@ -411,10 +594,12 @@ export async function exportVideoWebM(opts: {
     let settled = false;
     const cleanup = () => {
       if (rafId) cancelAnimationFrame(rafId);
-      try {
-        audioSource?.stop();
-      } catch {
-        // ignore
+      for (const s of audioSources) {
+        try {
+          s.stop();
+        } catch {
+          // ignore
+        }
       }
       audioCtx?.close().catch(() => {});
       stream.getTracks().forEach((t) => t.stop());
@@ -454,7 +639,7 @@ export async function exportVideoWebM(opts: {
     };
 
     // Draw first frame immediately before starting recorder
-    renderVideoFrame(ctx, w, h, opts.clips, 0, opts.bakedMap, opts.fitMode, opts.transition);
+    renderVideoFrame(ctx, w, h, opts.clips, 0, opts.bakedMap, opts.fitMode, opts.transition, transDur);
     recorder.start(200);
     const startWall = performance.now();
 
@@ -462,7 +647,7 @@ export async function exportVideoWebM(opts: {
       if (settled) return;
       const elapsed = (performance.now() - startWall) / 1000;
       const t = Math.min(totalDuration, elapsed);
-      renderVideoFrame(ctx, w, h, opts.clips, t, opts.bakedMap, opts.fitMode, opts.transition);
+      renderVideoFrame(ctx, w, h, opts.clips, t, opts.bakedMap, opts.fitMode, opts.transition, transDur);
       opts.onProgress(Math.min(1, t / totalDuration));
 
       if (elapsed >= totalDuration) {

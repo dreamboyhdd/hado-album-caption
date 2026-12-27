@@ -178,8 +178,10 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
     return out;
   }, [rawListText]);
 
+  const normalizeLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+
   const usedCount = useMemo(
-    () => items.reduce((acc, it) => acc + (usedTextMap.has(it.text) ? 1 : 0), 0),
+    () => items.reduce((acc, it) => acc + (usedTextMap.has(normalizeLine(it.text)) ? 1 : 0), 0),
     [items, usedTextMap]
   );
 
@@ -192,7 +194,7 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
         return { raw, index: null as number | null, isUsed: false };
       }
       count += 1;
-      return { raw, index: count, isUsed: usedTextMap.has(trimmed) };
+      return { raw, index: count, isUsed: usedTextMap.has(normalizeLine(trimmed)) };
     });
   }, [rawListText, usedTextMap]);
 
@@ -215,7 +217,9 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
   }, [rawListText, inputHeight, width]);
 
   const visibleItems = useMemo(() => {
-    const base = hideUsed ? items.filter((it) => !usedTextMap.has(it.text)) : items;
+    const base = hideUsed
+      ? items.filter((it) => !usedTextMap.has(normalizeLine(it.text)))
+      : items;
     const rawQ = searchQuery.trim();
     if (!rawQ) return base;
     const numQ = rawQ.replace(/^#/, '');
@@ -598,7 +602,7 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
           </div>
         ) : (
           visibleItems.map((item) => {
-            const usedAtIndex = usedTextMap.get(item.text);
+            const usedAtIndex = usedTextMap.get(normalizeLine(item.text));
             const isUsed = usedAtIndex !== undefined;
             const isDragging = draggingKey === item.key || reorderFromIndex === item.index;
             const isDropBefore =

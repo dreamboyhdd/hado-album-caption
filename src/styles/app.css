@@ -6261,3 +6261,682 @@ body.is-gallery-dragging * {
   padding-top: 4px;
   border-top: 1px dashed var(--border-subtle);
 }
+
+/* =========================================================
+   Redesigned CapCut-style 3-Tab VideoMaker Inspector & Loop
+   ========================================================= */
+.vm-loop-toggle-active {
+  color: #22d3ee !important;
+  background: rgba(34, 211, 238, 0.14) !important;
+  border-color: rgba(34, 211, 238, 0.45) !important;
+}
+
+.vm-inspector-tabbed {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.vm-insp-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.22);
+  flex-shrink: 0;
+}
+
+.vm-insp-tab {
+  position: relative;
+  height: 36px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.vm-insp-tab:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.vm-insp-tab.is-active {
+  color: #dbeafe;
+  border-bottom-color: var(--accent);
+  background: rgba(79, 140, 255, 0.09);
+}
+
+.vm-tab-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #38bdf8;
+}
+
+.vm-tab-dot.is-green {
+  background: #34d399;
+}
+
+.vm-insp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vm-insp-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vm-insp-empty {
+  flex: 1;
+  min-height: 180px;
+  padding: 24px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.vm-preset-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.vm-style-preset-btn {
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.vm-style-preset-btn strong {
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.vm-style-preset-btn small {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.vm-style-preset-btn:hover {
+  border-color: var(--accent-border);
+  background: rgba(79, 140, 255, 0.08);
+}
+
+.vm-style-preset-btn.is-active {
+  border-color: var(--accent);
+  background: rgba(79, 140, 255, 0.16);
+}
+
+.vm-bg-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vm-bg-type-row {
+  display: flex;
+  gap: 5px;
+}
+
+.vm-bg-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vm-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vm-num-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vm-num-slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.vm-num-box {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  flex-shrink: 0;
+}
+
+.vm-num-box input {
+  width: 40px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: right;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-num-box span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.vm-quick-dur-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.vm-chip-sm {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.vm-chip-sm:hover {
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.vm-chip-sm.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #bae6fd;
+}
+
+.vm-clip-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vm-clip-card-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.vm-clip-card-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vm-clip-card-info strong {
+  font-size: 12px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-clip-card-info span {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm-clip-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* Visual Audio vs Video Sync Card */
+.vm-sync-card {
+  padding: 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.vm-sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vm-sync-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.vm-sync-badge.is-ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.vm-sync-badge.is-short {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+}
+
+.vm-sync-badge.is-long {
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+}
+
+.vm-sync-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vm-sync-bar-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+}
+
+.vm-sync-bar-lbl {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.vm-sync-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.vm-sync-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.vm-sync-fill.is-img {
+  background: #38bdf8;
+}
+
+.vm-sync-fill.is-aud {
+  background: #34d399;
+}
+
+.vm-sync-bar-val {
+  color: var(--text-secondary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-sync-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+/* Target Video Length (No-Cut Whole-Loop Balance) controls */
+.vm-tl-target-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+}
+
+.vm-tl-target-lbl {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vm-tl-target-input {
+  width: 40px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 650;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.vm-tl-target-input:focus {
+  border-color: var(--accent);
+}
+
+.vm-tl-target-unit {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.vm-tl-chip {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm-tl-chip:hover {
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.vm-tl-chip.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #bae6fd;
+}
+
+.vm-target-inline-box {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vm-target-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* =========================================================
+   VideoMaker Persistent Music Library & Audition Player
+   ========================================================= */
+.vm-audio-bin {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.vm-audio-upload-compact {
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 10px 12px !important;
+  gap: 10px;
+  text-align: left;
+  flex-shrink: 0;
+}
+
+.vm-audio-upload-compact > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vm-music-lib-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 2px 2px 0;
+  flex-shrink: 0;
+}
+
+.vm-music-lib-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.vm-song-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.025);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.vm-song-row:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.vm-song-row.is-active {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.09);
+}
+
+.vm-song-row.is-playing {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.vm-song-play-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.vm-song-play-btn:hover {
+  background: var(--accent);
+  border-color: #60a5fa;
+  color: #fff;
+}
+
+.vm-song-row.is-playing .vm-song-play-btn {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #fff;
+}
+
+.vm-song-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vm-song-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm-song-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-song-used-pill {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.vm-song-prog-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  margin-top: 1px;
+}
+
+.vm-song-prog-fill {
+  height: 100%;
+  background: #38bdf8;
+  border-radius: 999px;
+  transition: width 0.1s linear;
+}
+
+.vm-song-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vm-song-use-btn {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm-song-use-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #dbeafe;
+}
+
+.vm-song-use-btn.is-active {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+
+.vm-audio-card-footer {
+  flex-shrink: 0;
+  padding: 8px 10px !important;
+  gap: 4px !important;
+}
+
+/* Drag handle cursor on Music Library rows & dual-source Audio Track empty bar */
+.vm-song-row[draggable="true"] {
+  cursor: grab;
+}
+
+.vm-song-row[draggable="true"]:active {
+  cursor: grabbing;
+  opacity: 0.72;
+}
+
+.vm-audio-empty-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 10px;
+}
+
+.vm-audio-empty-row .vm-audio-empty-drop {
+  margin-left: 0;
+  height: 34px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.vm-audio-empty-drop.is-file {
+  border-color: rgba(148, 163, 184, 0.42);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+}
+
+.vm-audio-empty-drop.is-file:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #dbeafe;
+}
+
+.vm-audio-empty-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}

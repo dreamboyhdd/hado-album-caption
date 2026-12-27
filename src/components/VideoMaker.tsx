@@ -11,8 +11,10 @@ import {
   Pause,
   Play,
   Plus,
+  Repeat,
   Scissors,
   SkipBack,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -24,9 +26,13 @@ import {
 import { DEFAULT_ADJUSTMENTS } from '../utils/colorPresets';
 import { DEFAULT_TRANSFORM } from '../utils/imageTransform';
 import {
+  AudioLibraryItem,
   clearVideoAudioBlob,
+  deleteAudioLibraryItem,
+  listAudioLibraryItems,
   loadVideoAudioBlob,
   loadVideoSession,
+  saveAudioLibraryItem,
   saveVideoAudioBlob,
   saveVideoSession,
 } from '../utils/videoSessionStore';
@@ -35,6 +41,7 @@ import {
   AudioTrackClip,
   bakePhotoSourceCanvas,
   computeAudioCycleCount,
+  computeBalancedPlanForTargetDuration,
   computeEffectiveAudioDuration,
   computeSmartSync,
   DEFAULT_TRANSITION_DURATION,
@@ -47,10 +54,12 @@ import {
   resolveVideoDims,
   scheduleLoopedAudioPlayback,
   VideoAspectRatio,
+  VideoBgStyle,
   VideoClip,
   VideoExportFormat,
   VideoExportQuality,
   VideoFitMode,
+  VideoMotion,
   VideoPhotoSource,
   VideoTransition,
 } from '../utils/videoEngine';
@@ -66,6 +75,26 @@ interface VideoMakerProps {
 
 type MediaFilter = 'all' | 'has-text' | 'unused';
 type BinTab = 'photos' | 'audio';
+type InspTab = 'video' | 'clip' | 'audio';
+
+const BG_COLOR_SWATCHES = ['#0a0c10', '#f8fafc', '#f5efe6', '#0f172a', '#27272a'];
+const DUR_QUICK_CHIPS = [0.5, 1, 1.5, 2, 3];
+const TRANS_QUICK_CHIPS = [0.15, 0.3, 0.5];
+
+const VIDEO_STYLE_PRESETS: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  dur: number;
+  motion: VideoMotion;
+  transition: VideoTransition;
+  transDur: number;
+}> = [
+  { id: 'tiktok', label: 'Nhanh 0.8s', desc: 'TikTok / bắt nhịp', dur: 0.8, motion: 'zoom-in', transition: 'fade', transDur: 0.2 },
+  { id: 'reels', label: 'Chuẩn 1.5s', desc: 'Reels / mượt mà', dur: 1.5, motion: 'zoom-in', transition: 'fade', transDur: 0.35 },
+  { id: 'shop', label: 'Shop 2s', desc: 'Catalog xem rõ', dur: 2.0, motion: 'none', transition: 'slide-left', transDur: 0.35 },
+  { id: 'story', label: 'Chậm 3s', desc: 'Kể chuyện / chill', dur: 3.0, motion: 'zoom-out', transition: 'fade', transDur: 0.5 },
+];
 
 const DEFAULT_CLIP_DURATION = 2.5;
 const MIN_CLIP_DURATION = 0.2;
@@ -100,6 +129,8 @@ function loadVmLayout(): VmLayout {
   }
 }
 
+const DRAG_SONG_MIME = 'application/x-hado-song';
+
 type VmContextMenu =
   | { kind: 'photo'; x: number; y: number; photoId: string }
   | { kind: 'clip'; x: number; y: number; clipId: string }
@@ -123,10 +154,20 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
   );
   const [aspect, setAspect] = useState<VideoAspectRatio>(initS?.aspect ?? '9:16');
   const [fitMode, setFitMode] = useState<VideoFitMode>(initS?.fitMode ?? 'blur-fit');
+  const [bgStyle, setBgStyle] = useState<VideoBgStyle>(initS?.bgStyle ?? 'blur');
+  const [bgBlur, setBgBlur] = useState<number>(initS?.bgBlur ?? 24);
+  const [bgColor, setBgColor] = useState<string>(initS?.bgColor ?? '#0a0c10');
+  const [motion, setMotion] = useState<VideoMotion>(initS?.motion ?? 'none');
   const [transition, setTransition] = useState<VideoTransition>(initS?.transition ?? 'fade');
   const [transitionDuration, setTransitionDuration] = useState<number>(
     initS?.transitionDuration ?? DEFAULT_TRANSITION_DURATION
   );
+  const [inspTab, setInspTab] = useState<InspTab>('video');
+  const [loopVideo, setLoopVideo] = useState<boolean>(initS?.loopVideo ?? false);
+  const [targetLenSec, setTargetLenSec] = useState<number>(() => {
+    const base = initS?.clips?.reduce((s, c) => s + (c.duration || 0), 0) ?? 30;
+    return Math.max(5, Math.min(300, Math.round(base) || 30));
+  });
   const [pxPerSec, setPxPerSec] = useState<number>(initS?.pxPerSec ?? 88);
   const [layout, setLayout] = useState<VmLayout>(loadVmLayout);
   const [resizingHandle, setResizingHandle] = useState<'left' | 'right' | 'bottom' | null>(null);
@@ -145,6 +186,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             clipId: c.clipId,
             photoId: match.id,
             duration: Math.max(MIN_CLIP_DURATION, Math.min(MAX_CLIP_DURATION, c.duration || DEFAULT_CLIP_DURATION)),
+            motion: c.motion,
           });
         }
       }
@@ -161,6 +203,11 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
 
   const [audioClip, setAudioClip] = useState<AudioTrackClip | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [musicLibrary, setMusicLibrary] = useState<AudioLibraryItem[]>([]);
+  const [previewAudioId, setPreviewAudioId] = useState<string | null>(null);
+  const [previewProgress, setPreviewProgress] = useState<number>(0);
+  const previewAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const previewAudioUrlRef = useRef<string | null>(null);
   const [extraPhotos, setExtraPhotos] = useState<VideoPhotoSource[]>([]);
   const [extDragZone, setExtDragZone] = useState<'bin' | 'video' | 'audio' | null>(null);
   const [tlScrollState, setTlScrollState] = useState<{ left: number; clientW: number; scrollW: number }>({
@@ -305,9 +352,10 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       bakedMapRef.current,
       fitMode,
       transition,
-      transitionDuration
+      transitionDuration,
+      { bgStyle, bgBlur, bgColor, motion }
     );
-  }, [aspect, clips, currentTime, fitMode, transition, transitionDuration, bakedTick]);
+  }, [aspect, clips, currentTime, fitMode, bgStyle, bgBlur, bgColor, motion, transition, transitionDuration, bakedTick]);
 
   // Stop live audio preview safely
   const stopAudioPreview = useCallback(() => {
@@ -334,12 +382,71 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     stopAudioPreview();
   }, [stopAudioPreview]);
 
+  const stopLibraryPreview = useCallback(() => {
+    if (previewAudioElRef.current) {
+      previewAudioElRef.current.pause();
+      previewAudioElRef.current = null;
+    }
+    if (previewAudioUrlRef.current) {
+      URL.revokeObjectURL(previewAudioUrlRef.current);
+      previewAudioUrlRef.current = null;
+    }
+    setPreviewAudioId(null);
+    setPreviewProgress(0);
+  }, []);
+
+  const toggleLibraryPreview = useCallback(
+    (item: AudioLibraryItem) => {
+      if (previewAudioId === item.id) {
+        stopLibraryPreview();
+        return;
+      }
+      stopLibraryPreview();
+      stopPlayback();
+      const url = URL.createObjectURL(item.blob);
+      const audio = new Audio(url);
+      previewAudioUrlRef.current = url;
+      previewAudioElRef.current = audio;
+      setPreviewAudioId(item.id);
+      setPreviewProgress(0);
+
+      audio.ontimeupdate = () => {
+        const dur = audio.duration || item.duration || 1;
+        setPreviewProgress(Math.max(0, Math.min(1, audio.currentTime / dur)));
+      };
+      audio.onended = () => {
+        stopLibraryPreview();
+      };
+      audio.onerror = () => {
+        stopLibraryPreview();
+      };
+      audio.play().catch(() => {
+        stopLibraryPreview();
+      });
+    },
+    [previewAudioId, stopLibraryPreview, stopPlayback]
+  );
+
+  // Load saved global Music Library from IndexedDB once on mount
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const items = await listAudioLibraryItems();
+      if (!cancelled) setMusicLibrary(items);
+    })();
+    return () => {
+      cancelled = true;
+      stopLibraryPreview();
+    };
+  }, [stopLibraryPreview]);
+
   useEffect(() => {
     return () => {
       stopPlayback();
+      stopLibraryPreview();
       exportAbortRef.current?.abort();
     };
-  }, [stopPlayback]);
+  }, [stopPlayback, stopLibraryPreview]);
 
   const buildSessionSnapshot = useCallback(() => {
     return {
@@ -351,10 +458,15 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             photoId: c.photoId,
             fileName: p?.fileName ?? '',
             duration: c.duration,
+            motion: c.motion,
           };
         }),
       aspect,
       fitMode,
+      bgStyle,
+      bgBlur,
+      bgColor,
+      motion,
       transition,
       transitionDuration,
       mediaFilter,
@@ -363,6 +475,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       globalClipDur,
       currentTime,
       isMuted,
+      loopVideo,
       exportFormat,
       exportQuality,
       exportFps,
@@ -387,6 +500,10 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     photoById,
     aspect,
     fitMode,
+    bgStyle,
+    bgBlur,
+    bgColor,
+    motion,
     transition,
     transitionDuration,
     mediaFilter,
@@ -395,6 +512,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     globalClipDur,
     currentTime,
     isMuted,
+    loopVideo,
     exportFormat,
     exportQuality,
     exportFps,
@@ -609,34 +727,45 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     playStartTimeRef.current = startT;
     playStartWallRef.current = performance.now();
 
-    if (audioClip && !isMuted) {
+    const startAudioFrom = (offsetSec: number) => {
+      stopAudioPreview();
+      if (!audioClip || isMuted) return;
       const audioEnd = audioClip.startTime + effectiveAudioDuration;
-      if (startT < audioEnd) {
-        try {
-          const actx = new AudioContext();
-          const scheduled = scheduleLoopedAudioPlayback(
-            actx,
-            actx.destination,
-            audioClip,
-            dur,
-            startT
-          );
-          if (scheduled.sources.length > 0) {
-            audioCtxRef.current = actx;
-            audioSrcsRef.current = scheduled.sources;
-          } else {
-            actx.close().catch(() => {});
-          }
-        } catch {
-          // ignore Web Audio failure
+      if (offsetSec >= audioEnd) return;
+      try {
+        const actx = new AudioContext();
+        const scheduled = scheduleLoopedAudioPlayback(
+          actx,
+          actx.destination,
+          audioClip,
+          dur,
+          offsetSec
+        );
+        if (scheduled.sources.length > 0) {
+          audioCtxRef.current = actx;
+          audioSrcsRef.current = scheduled.sources;
+        } else {
+          actx.close().catch(() => {});
         }
+      } catch {
+        // ignore Web Audio failure
       }
-    }
+    };
+
+    startAudioFrom(startT);
 
     const step = () => {
       const elapsed = (performance.now() - playStartWallRef.current) / 1000;
       const next = playStartTimeRef.current + elapsed;
       if (next >= dur) {
+        if (loopVideo) {
+          playStartTimeRef.current = 0;
+          playStartWallRef.current = performance.now();
+          setCurrentTime(0);
+          startAudioFrom(0);
+          playRafRef.current = requestAnimationFrame(step);
+          return;
+        }
         setCurrentTime(dur);
         stopPlayback();
         return;
@@ -654,7 +783,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       stopAudioPreview();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, isMuted]);
+  }, [isPlaying, isMuted, loopVideo]);
 
   const handleAddPhoto = (photoId: string, insertAfterClipId?: string | null) => {
     const newClip: VideoClip = {
@@ -749,16 +878,16 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     );
   };
 
-  const handleAudioUpload = async (file: File) => {
+  const applyAudioBlobToTimeline = async (name: string, blob: Blob, addToLib = true) => {
     setAudioError(null);
     try {
-      const ab = await file.arrayBuffer();
+      const ab = await blob.arrayBuffer();
       const actx = new AudioContext();
       const buffer = await actx.decodeAudioData(ab.slice(0));
       await actx.close();
       const peaks = extractWaveformPeaks(buffer, 260);
       setAudioClip({
-        name: file.name,
+        name,
         buffer,
         peaks,
         startTime: 0,
@@ -772,10 +901,79 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       });
       setSelectedAudio(true);
       setSelectedClipId(null);
-      void saveVideoAudioBlob(workspaceKey, file.name, file);
+      setInspTab('audio');
+      void saveVideoAudioBlob(workspaceKey, name, blob);
+
+      if (addToLib) {
+        const exists = musicLibrary.some(
+          (it) => it.name.toLowerCase() === name.toLowerCase() && it.size === blob.size
+        );
+        if (!exists) {
+          const item: AudioLibraryItem = {
+            id: `lib-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            size: blob.size,
+            duration: buffer.duration,
+            addedAt: Date.now(),
+            blob,
+          };
+          await saveAudioLibraryItem(item);
+          setMusicLibrary((prev) => [item, ...prev]);
+        }
+      }
     } catch {
       setAudioError('Không đọc được file âm thanh này. Hãy thử MP3, WAV, M4A hoặc OGG.');
     }
+  };
+
+  const handleAudioUpload = async (file: File) => {
+    await applyAudioBlobToTimeline(file.name, file, true);
+  };
+
+  const handleAudioFilesAdd = async (files: FileList | File[]) => {
+    setAudioError(null);
+    const list = Array.from(files);
+    if (list.length === 0) return;
+
+    const addedItems: AudioLibraryItem[] = [];
+    for (const file of list) {
+      try {
+        const ab = await file.arrayBuffer();
+        const actx = new AudioContext();
+        const buffer = await actx.decodeAudioData(ab.slice(0));
+        await actx.close();
+        const exists =
+          musicLibrary.some((it) => it.name.toLowerCase() === file.name.toLowerCase() && it.size === file.size) ||
+          addedItems.some((it) => it.name.toLowerCase() === file.name.toLowerCase() && it.size === file.size);
+        if (!exists) {
+          const item: AudioLibraryItem = {
+            id: `lib-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            size: file.size,
+            duration: buffer.duration,
+            addedAt: Date.now(),
+            blob: file,
+          };
+          await saveAudioLibraryItem(item);
+          addedItems.push(item);
+        }
+      } catch {
+        setAudioError(`Không đọc được file "${file.name}". Hãy thử MP3, WAV, M4A hoặc OGG.`);
+      }
+    }
+    if (addedItems.length > 0) {
+      setMusicLibrary((prev) => [...addedItems.reverse(), ...prev]);
+    }
+    // If timeline has no music yet, auto-apply the first added song for convenience
+    if (!audioClip && list[0]) {
+      await applyAudioBlobToTimeline(list[0].name, list[0], false);
+    }
+  };
+
+  const handleRemoveLibraryItem = async (id: string) => {
+    if (previewAudioId === id) stopLibraryPreview();
+    await deleteAudioLibraryItem(id);
+    setMusicLibrary((prev) => prev.filter((it) => it.id !== id));
   };
 
   // Classic CapCut helper: fit audio duration to total photos duration (auto-loop if short, auto-trim if long)
@@ -823,6 +1021,43 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     setClips((prev) => prev.map((c) => ({ ...c, duration: plan.perPhoto })));
     // Keep transition safely proportional
     setTransitionDuration((td) => Math.min(td, Math.max(0.15, Math.round(plan.perPhoto * 0.35 * 20) / 20)));
+  };
+
+  // Target-duration NO-CUT balance: snaps to nearest whole loop of music so audio never gets cut!
+  const handleBalanceToTargetDuration = (desiredSec: number) => {
+    if (clips.length === 0) return;
+    const safeSec = Math.max(5, Math.min(600, Math.round(desiredSec)));
+    setTargetLenSec(safeSec);
+    const plan = computeBalancedPlanForTargetDuration(
+      safeSec,
+      audioClip ? audioClip.duration : null,
+      clips.length
+    );
+    if (audioClip) {
+      setAudioClip((prev) =>
+        prev
+          ? {
+              ...prev,
+              startTime: 0,
+              loopMode: plan.loopMode,
+              loopCount: plan.loopCount,
+            }
+          : prev
+      );
+    }
+    setGlobalClipDur(plan.perPhoto);
+    setTransitionDuration(plan.transitionDuration);
+    setClips((prev) =>
+      prev.map((c, idx) => ({
+        ...c,
+        duration: idx === prev.length - 1 ? plan.lastClipDur : plan.perPhoto,
+      }))
+    );
+    setExportNotice(
+      audioClip
+        ? `Đã cân bằng: ${plan.loopCount} vòng nguyên = ${formatTimecode(plan.totalDuration)} (${plan.perPhoto.toFixed(2)}s/ảnh, chuyển ${plan.transitionDuration.toFixed(2)}s — không cắt nhạc)`
+        : `Đã chia đều ${clips.length} ảnh trong ${formatTimecode(plan.totalDuration)} (${plan.perPhoto.toFixed(2)}s/ảnh, chuyển ${plan.transitionDuration.toFixed(2)}s)`
+    );
   };
 
   const handleSetAudioLoopMode = (mode: AudioLoopMode, count?: number) => {
@@ -941,6 +1176,20 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     });
   };
 
+  const handleApplyStylePreset = (preset: (typeof VIDEO_STYLE_PRESETS)[number]) => {
+    setGlobalClipDur(preset.dur);
+    setMotion(preset.motion);
+    setTransition(preset.transition);
+    setTransitionDuration(preset.transDur);
+    setClips((prev) => prev.map((c) => ({ ...c, duration: preset.dur })));
+  };
+
+  const handleUpdateClipMotion = (clipId: string, nextMotion: VideoMotion | 'inherit') => {
+    setClips((prev) =>
+      prev.map((c) => (c.clipId === clipId ? { ...c, motion: nextMotion } : c))
+    );
+  };
+
   const handleExport = async () => {
     if (clips.length === 0 || isExporting) return;
     setShowExportDialog(false);
@@ -969,6 +1218,10 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
         bakedMap: bakedMapRef.current,
         aspect,
         fitMode,
+        bgStyle,
+        bgBlur,
+        bgColor,
+        motion,
         transition,
         transitionDuration,
         format: exportFormat,
@@ -1037,15 +1290,15 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       const list = Array.from(files);
       if (list.length === 0) return;
 
-      const audioFile = list.find(
+      const audioFiles = list.filter(
         (f) => f.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|aac|flac|opus)$/i.test(f.name)
       );
       const imageFiles = list.filter(
         (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name)
       );
 
-      if (audioFile) {
-        await handleAudioUpload(audioFile);
+      if (audioFiles.length > 0) {
+        await handleAudioFilesAdd(audioFiles);
         setBinTab('audio');
       }
 
@@ -1080,7 +1333,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
         setClips((prev) => [...prev, ...addedClips]);
         setSelectedClipId(addedClips[0].clipId);
         setSelectedAudio(false);
-        if (!audioFile) setBinTab('photos');
+        if (audioFiles.length === 0) setBinTab('photos');
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1217,6 +1470,19 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             if (e.dataTransfer.files?.length) void handleExternalFilesDrop(e.dataTransfer.files);
           }}
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*"
+            multiple
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void handleAudioFilesAdd(e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
           <div className="vm-bin-tabs">
             <button
               type="button"
@@ -1317,35 +1583,121 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             </>
           ) : (
             <div className="vm-audio-bin">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="audio/*"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleAudioUpload(f);
-                  e.target.value = '';
-                }}
-              />
               <button
                 type="button"
-                className="vm-audio-upload"
+                className="vm-audio-upload vm-audio-upload-compact"
                 onClick={() => fileInputRef.current?.click()}
               >
-                <Upload size={22} />
-                <span>Chọn nhạc / âm thanh</span>
-                <small>MP3, WAV, M4A, OGG</small>
+                <Upload size={16} />
+                <div>
+                  <span>+ Thêm bài hát (chọn nhiều file)</span>
+                  <small>MP3, WAV, M4A, OGG — lưu vào thư viện</small>
+                </div>
               </button>
 
               {audioError && <div className="vm-audio-error">{audioError}</div>}
 
+              <div className="vm-music-lib-head">
+                <span>Danh sách nhạc ({musicLibrary.length})</span>
+                {previewAudioId && (
+                  <button
+                    type="button"
+                    className="bm-link-btn"
+                    onClick={stopLibraryPreview}
+                  >
+                    Dừng nghe thử
+                  </button>
+                )}
+              </div>
+
+              <div className="vm-music-lib-list">
+                {musicLibrary.length === 0 ? (
+                  <div className="vm-bin-empty" style={{ padding: '18px 10px' }}>
+                    Chưa có bài hát nào trong thư viện. Bấm <strong>+ Thêm bài hát</strong> hoặc kéo thả nhiều file MP3/WAV vào đây để nghe thử &amp; chọn dùng.
+                  </div>
+                ) : (
+                  musicLibrary.map((song) => {
+                    const isPreviewing = previewAudioId === song.id;
+                    const isActiveTrack =
+                      audioClip?.name.toLowerCase() === song.name.toLowerCase();
+                    return (
+                      <div
+                        key={song.id}
+                        draggable
+                        className={`vm-song-row ${isActiveTrack ? 'is-active' : ''} ${
+                          isPreviewing ? 'is-playing' : ''
+                        }`}
+                        title="Kéo thả bài hát xuống hàng Âm thanh trên Timeline (hoặc bấm Dùng)"
+                        onDragStart={(e) => {
+                          e.dataTransfer.effectAllowed = 'copy';
+                          e.dataTransfer.setData(DRAG_SONG_MIME, song.id);
+                          e.dataTransfer.setData('text/plain', song.name);
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="vm-song-play-btn"
+                          onClick={() => toggleLibraryPreview(song)}
+                          title={isPreviewing ? 'Dừng nghe thử' : 'Nghe thử bài này'}
+                        >
+                          {isPreviewing ? (
+                            <Pause size={12} />
+                          ) : (
+                            <Play size={12} style={{ marginLeft: 1 }} />
+                          )}
+                        </button>
+
+                        <div className="vm-song-info">
+                          <div className="vm-song-name" title={song.name}>
+                            {song.name}
+                          </div>
+                          <div className="vm-song-meta">
+                            <span>{formatTimecode(song.duration)}</span>
+                            {isActiveTrack && <span className="vm-song-used-pill">Đang dùng</span>}
+                          </div>
+                          {isPreviewing && (
+                            <div className="vm-song-prog-track">
+                              <div
+                                className="vm-song-prog-fill"
+                                style={{ width: `${Math.round(previewProgress * 100)}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="vm-song-actions">
+                          <button
+                            type="button"
+                            className={`vm-song-use-btn ${isActiveTrack ? 'is-active' : ''}`}
+                            onClick={() => {
+                              stopLibraryPreview();
+                              void applyAudioBlobToTimeline(song.name, song.blob, false);
+                            }}
+                            title="Đưa bài hát này vào timeline video"
+                          >
+                            {isActiveTrack ? 'Dùng lại' : 'Dùng'}
+                          </button>
+                          <button
+                            type="button"
+                            className="tiny-btn danger"
+                            onClick={() => void handleRemoveLibraryItem(song.id)}
+                            title="Xoá khỏi danh sách nhạc"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
               {audioClip && (
-                <div className="vm-audio-card">
+                <div className="vm-audio-card vm-audio-card-footer">
                   <div className="vm-audio-card-head">
-                    <Music size={14} style={{ color: '#34d399', flexShrink: 0 }} />
+                    <Music size={12.5} style={{ color: '#34d399', flexShrink: 0 }} />
                     <span className="vm-audio-card-name" title={audioClip.name}>
-                      {audioClip.name}
+                      Đang ghép: {audioClip.name}
                     </span>
                     <button
                       type="button"
@@ -1356,54 +1708,20 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                         setSelectedAudio(false);
                         void clearVideoAudioBlob(workspaceKey);
                       }}
-                      title="Xoá âm thanh"
+                      title="Gỡ khỏi timeline"
                     >
-                      <Trash2 size={12} />
+                      <X size={12} />
                     </button>
                   </div>
                   <div className="vm-audio-card-meta">
-                    1 vòng: {formatTimecode(audioClip.duration)} / gốc {formatTimecode(audioClip.buffer.duration)}
-                    <br />
-                    Tổng phát: <strong>{formatTimecode(effectiveAudioDuration)}</strong>{' '}
+                    1 vòng: {formatTimecode(audioClip.duration)} • Tổng phát:{' '}
+                    <strong>{formatTimecode(effectiveAudioDuration)}</strong>{' '}
                     {audioCycleCount > 1.02 && (
-                      <span className="vm-loop-pill">×{audioCycleCount.toFixed(audioCycleCount % 1 === 0 ? 0 : 1)}</span>
+                      <span className="vm-loop-pill">
+                        ×{audioCycleCount.toFixed(audioCycleCount % 1 === 0 ? 0 : 1)}
+                      </span>
                     )}
                   </div>
-                  <div className="vm-loop-btn-row">
-                    {(
-                      [
-                        { id: 'once', label: '1×', count: 1 },
-                        { id: 'count', label: '2×', count: 2 },
-                        { id: 'count', label: '3×', count: 3 },
-                        { id: 'auto-loop', label: 'Tự lặp', count: undefined },
-                        { id: 'auto-trim', label: 'Tự cắt', count: undefined },
-                      ] as const
-                    ).map((opt) => {
-                      const active =
-                        opt.id === 'count'
-                          ? audioClip.loopMode === 'count' && audioClip.loopCount === opt.count
-                          : audioClip.loopMode === opt.id;
-                      return (
-                        <button
-                          key={`${opt.id}-${opt.label}`}
-                          type="button"
-                          className={`vm-chip ${active ? 'is-active' : ''}`}
-                          onClick={() => handleSetAudioLoopMode(opt.id, opt.count)}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm vm-btn-fit-music"
-                    style={{ width: '100%' }}
-                    onClick={handleSmartBalance}
-                    disabled={clips.length === 0}
-                  >
-                    Tự cân bằng ảnh & nhạc
-                  </button>
                 </div>
               )}
             </div>
@@ -1460,6 +1778,15 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             </span>
             <button
               type="button"
+              className={`tb-icon-btn ${loopVideo ? 'is-active vm-loop-toggle-active' : ''}`}
+              onClick={() => setLoopVideo((v) => !v)}
+              title={loopVideo ? 'Đang bật lặp lại video khi phát thử' : 'Bật lặp lại video khi phát thử'}
+              aria-pressed={loopVideo}
+            >
+              <Repeat size={14} />
+            </button>
+            <button
+              type="button"
               className="tb-icon-btn"
               onClick={() => setIsMuted((m) => !m)}
               title={isMuted ? 'Bật tiếng' : 'Tắt tiếng'}
@@ -1478,309 +1805,774 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
           title="Kéo trái/phải để đổi độ rộng cột thuộc tính (double-click đặt lại)"
         />
 
-        {/* Right: Properties Inspector */}
-        <aside className="vm-inspector">
-          <div className="vm-insp-section">
-            <div className="vm-insp-title">Khung hình & Chuyển cảnh</div>
-            <label className="vm-field">
-              <span>Kiểu khớp ảnh</span>
-              <select
-                value={fitMode}
-                onChange={(e) => setFitMode(e.target.value as VideoFitMode)}
-                className="gallery-sep-select"
-              >
-                <option value="blur-fit">Vừa khung (nền mờ)</option>
-                <option value="cover">Phủ kín khung hình</option>
-              </select>
-            </label>
-            <label className="vm-field">
-              <span>Hiệu ứng chuyển ảnh</span>
-              <select
-                value={transition}
-                onChange={(e) => setTransition(e.target.value as VideoTransition)}
-                className="gallery-sep-select"
-              >
-                <option value="fade">Mờ dần (Fade)</option>
-                <option value="zoom">Zoom vào (Ken Burns)</option>
-                <option value="zoom-out">Zoom ra nhẹ</option>
-                <option value="slide-left">Trượt sang trái</option>
-                <option value="slide-right">Trượt sang phải</option>
-                <option value="none">Không hiệu ứng</option>
-              </select>
-            </label>
-            {(transition === 'fade' || transition === 'slide-left' || transition === 'slide-right') && (() => {
-              const shortestClip =
-                clips.length > 0 ? Math.min(...clips.map((c) => c.duration)) : globalClipDur;
-              const effectiveTrans = Math.min(transitionDuration, Math.max(0.03, shortestClip * 0.3));
-              const isCapped = effectiveTrans < transitionDuration - 0.01;
-              return (
-                <div className="vm-field">
-                  <div className="vm-dur-all-head">
-                    <span>Thời lượng chuyển cảnh</span>
-                    <span className="vm-dur-all-val">
-                      {transitionDuration.toFixed(2)}s
-                      {isCapped ? ` (≈${effectiveTrans.toFixed(2)}s)` : ''}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={1.2}
-                    step={0.05}
-                    value={transitionDuration}
-                    onChange={(e) => setTransitionDuration(Number(e.target.value))}
-                  />
-                  <small className="vm-hint-inline">
-                    {isCapped
-                      ? `Tự rút gọn còn ${effectiveTrans.toFixed(2)}s/clip để khớp clip ngắn (${shortestClip.toFixed(2)}s).`
-                      : 'Tự giới hạn ≤ 30% độ dài clip để không bị giật/đứng.'}
-                  </small>
-                </div>
-              );
-            })()}
-          </div>
-
-          <div className="vm-insp-section">
-            <div className="vm-insp-title">Thời lượng & Đồng bộ nhạc</div>
-            <div className="vm-field">
-              <div className="vm-dur-all-head">
-                <span>Mỗi ảnh</span>
-                <span className="vm-dur-all-val">{globalClipDur.toFixed(2)}s</span>
-              </div>
-              <input
-                type="range"
-                min={MIN_CLIP_DURATION}
-                max={MAX_CLIP_DURATION}
-                step={0.1}
-                value={globalClipDur}
-                onChange={(e) => setGlobalClipDur(Number(e.target.value))}
-              />
-            </div>
+        {/* Right: Redesigned CapCut-style 3-Tab Properties Inspector */}
+        <aside className="vm-inspector vm-inspector-tabbed">
+          <div className="vm-insp-tabs" role="tablist">
             <button
               type="button"
-              className="btn btn-sm"
-              disabled={clips.length === 0}
-              onClick={() => handleApplyDurationToAll(globalClipDur)}
+              role="tab"
+              aria-selected={inspTab === 'video'}
+              className={`vm-insp-tab ${inspTab === 'video' ? 'is-active' : ''}`}
+              onClick={() => setInspTab('video')}
             >
-              Áp dụng {globalClipDur.toFixed(2)}s cho {clips.length} ảnh
+              <Film size={12.5} />
+              <span>Video</span>
             </button>
-            {audioClip && clips.length > 0 && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspTab === 'clip'}
+              className={`vm-insp-tab ${inspTab === 'clip' ? 'is-active' : ''}`}
+              onClick={() => setInspTab('clip')}
+            >
+              <ImageIcon size={12.5} />
+              <span>Clip</span>
+              {selectedClip && <span className="vm-tab-dot" />}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspTab === 'audio'}
+              className={`vm-insp-tab ${inspTab === 'audio' ? 'is-active' : ''}`}
+              onClick={() => setInspTab('audio')}
+            >
+              <Music size={12.5} />
+              <span>Nhạc</span>
+              {audioClip && <span className="vm-tab-dot is-green" />}
+            </button>
+          </div>
+
+          <div className="vm-insp-scroll">
+            {/* TAB 1: GLOBAL VIDEO LOOK, MOTION, TRANSITION & PACING */}
+            {inspTab === 'video' && (
               <>
-                <div className="vm-field" style={{ marginTop: 2 }}>
-                  <div className="vm-dur-all-head">
-                    <span>Chế độ lặp nhạc</span>
-                    <span className="vm-loop-pill">
-                      {audioClip.loopMode === 'auto-loop'
-                        ? `Tự lặp (${audioCycleCount.toFixed(1)}×)`
-                        : audioClip.loopMode === 'auto-trim'
-                          ? 'Tự cắt vừa ảnh'
-                          : audioClip.loopMode === 'count'
-                            ? `Lặp ${audioClip.loopCount}×`
-                            : '1 lần'}
-                    </span>
+                <div className="vm-insp-section">
+                  <div className="vm-insp-title">
+                    <Sparkles size={11} />
+                    <span>Mẫu nhịp nhanh</span>
                   </div>
-                  <div className="vm-loop-btn-row">
+                  <div className="vm-preset-grid-2">
+                    {VIDEO_STYLE_PRESETS.map((pr) => {
+                      const active =
+                        Math.abs(globalClipDur - pr.dur) < 0.05 &&
+                        motion === pr.motion &&
+                        transition === pr.transition;
+                      return (
+                        <button
+                          key={pr.id}
+                          type="button"
+                          className={`vm-style-preset-btn ${active ? 'is-active' : ''}`}
+                          onClick={() => handleApplyStylePreset(pr)}
+                        >
+                          <strong>{pr.label}</strong>
+                          <small>{pr.desc}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="vm-insp-section">
+                  <div className="vm-insp-title">Khung hình &amp; Nền</div>
+                  <div className="gal-seg" style={{ width: '100%' }}>
                     <button
                       type="button"
-                      className={`vm-chip ${audioClip.loopMode === 'once' ? 'is-active' : ''}`}
-                      onClick={() => handleSetAudioLoopMode('once', 1)}
+                      className={`gal-seg-btn ${fitMode === 'blur-fit' ? 'is-active' : ''}`}
+                      style={{ flex: 1 }}
+                      onClick={() => setFitMode('blur-fit')}
                     >
-                      1×
+                      Vừa khung
                     </button>
                     <button
                       type="button"
-                      className={`vm-chip ${
-                        audioClip.loopMode === 'count' && audioClip.loopCount === 2 ? 'is-active' : ''
-                      }`}
-                      onClick={() => handleSetAudioLoopMode('count', 2)}
+                      className={`gal-seg-btn ${fitMode === 'cover' ? 'is-active' : ''}`}
+                      style={{ flex: 1 }}
+                      onClick={() => setFitMode('cover')}
                     >
-                      2×
-                    </button>
-                    <button
-                      type="button"
-                      className={`vm-chip ${
-                        audioClip.loopMode === 'count' && audioClip.loopCount === 3 ? 'is-active' : ''
-                      }`}
-                      onClick={() => handleSetAudioLoopMode('count', 3)}
-                    >
-                      3×
-                    </button>
-                    <button
-                      type="button"
-                      className={`vm-chip ${audioClip.loopMode === 'auto-loop' ? 'is-active' : ''}`}
-                      onClick={() => handleSetAudioLoopMode('auto-loop')}
-                      title="Tự động lặp bài nhạc vừa khít tổng thời lượng ảnh"
-                    >
-                      Tự lặp
-                    </button>
-                    <button
-                      type="button"
-                      className={`vm-chip ${audioClip.loopMode === 'auto-trim' ? 'is-active' : ''}`}
-                      onClick={() => handleSetAudioLoopMode('auto-trim')}
-                      title="Tự cắt ngắn bài nhạc vừa tổng thời lượng ảnh"
-                    >
-                      Tự cắt
+                      Phủ kín
                     </button>
                   </div>
-                  {audioClip.loopMode === 'count' && (
-                    <div className="vm-loop-count-row">
-                      <span>Số lần lặp:</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={30}
-                        className="vm-loop-input"
-                        value={audioClip.loopCount}
-                        onChange={(e) =>
-                          handleSetAudioLoopMode('count', Number(e.target.value) || 1)
-                        }
-                      />
-                      <span className="vm-loop-total">
-                        = {formatTimecode(effectiveAudioDuration)}
-                      </span>
+
+                  {fitMode === 'blur-fit' && (
+                    <div className="vm-bg-controls">
+                      <div className="vm-bg-type-row">
+                        <button
+                          type="button"
+                          className={`vm-chip ${bgStyle === 'blur' ? 'is-active' : ''}`}
+                          onClick={() => setBgStyle('blur')}
+                        >
+                          Nền mờ ảnh
+                        </button>
+                        <button
+                          type="button"
+                          className={`vm-chip ${bgStyle === 'color' ? 'is-active' : ''}`}
+                          onClick={() => setBgStyle('color')}
+                        >
+                          Nền màu trơn
+                        </button>
+                      </div>
+                      {bgStyle === 'blur' ? (
+                        <div className="vm-field">
+                          <div className="vm-dur-all-head">
+                            <span>Độ mờ nền</span>
+                            <span className="vm-dur-all-val">{bgBlur}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={40}
+                            step={2}
+                            value={bgBlur}
+                            onChange={(e) => setBgBlur(Number(e.target.value))}
+                          />
+                        </div>
+                      ) : (
+                        <div className="vm-bg-swatch-row">
+                          <input
+                            type="color"
+                            className="bm-color-picker"
+                            value={bgColor}
+                            onChange={(e) => setBgColor(e.target.value)}
+                            title="Chọn màu nền tuỳ ý"
+                          />
+                          {BG_COLOR_SWATCHES.map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              className={`bm-swatch ${bgColor.toLowerCase() === c ? 'is-active' : ''}`}
+                              style={{ background: c }}
+                              onClick={() => setBgColor(c)}
+                            />
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
-                {smartSuggestion && (
-                  <div className="vm-sync-warn">
-                    <div>
-                      Nhạc hơi ngắn cho <strong>{clips.length} ảnh</strong> (chỉ{' '}
-                      {(effectiveAudioDuration / clips.length).toFixed(2)}s/ảnh).
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm vm-btn-fit-music"
-                      style={{ width: '100%' }}
-                      onClick={handleSmartBalance}
-                    >
-                      Cân bằng: lặp {smartSuggestion.loopCount}× ({smartSuggestion.perPhoto.toFixed(2)}s/ảnh)
-                    </button>
+                <div className="vm-insp-section">
+                  <div className="vm-insp-title">Chuyển động mỗi ảnh</div>
+                  <div className="vm-chip-grid">
+                    {(
+                      [
+                        { id: 'none', label: 'Tĩnh' },
+                        { id: 'zoom-in', label: 'Zoom vào' },
+                        { id: 'zoom-out', label: 'Zoom ra' },
+                        { id: 'pan-left', label: 'Lia trái' },
+                        { id: 'pan-right', label: 'Lia phải' },
+                      ] as Array<{ id: VideoMotion; label: string }>
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`vm-chip ${motion === m.id ? 'is-active' : ''}`}
+                        onClick={() => setMotion(m.id)}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
                   </div>
-                )}
-
-                <button
-                  type="button"
-                  className="btn btn-sm vm-btn-fit-music"
-                  onClick={handleSmartBalance}
-                  title="Tự tính số lần lặp nhạc & thời lượng mỗi ảnh hợp lý (≥ 1s/ảnh)"
-                >
-                  Cân bằng tự động (ảnh + nhạc)
-                </button>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={handleMatchPhotosToAudio}
-                    title="Chia đều ảnh vừa tổng thời lượng nhạc hiện tại (đã tính lặp)"
-                  >
-                    Ảnh khớp nhạc
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={handleTrimAudioToVideo}
-                    title="Tự lặp nếu nhạc ngắn hơn hoặc cắt nếu nhạc dài hơn ảnh"
-                  >
-                    Nhạc vừa ảnh
-                  </button>
                 </div>
-                <div className="vm-fit-meta">
-                  Nhạc: <strong>{formatTimecode(effectiveAudioDuration)}</strong> • Ảnh:{' '}
-                  <strong>{formatTimecode(totalVideoDuration)}</strong>
+
+                <div className="vm-insp-section">
+                  <div className="vm-insp-title">Chuyển cảnh giữa 2 ảnh</div>
+                  <div className="vm-chip-grid">
+                    {(
+                      [
+                        { id: 'none', label: 'Không' },
+                        { id: 'fade', label: 'Mờ dần' },
+                        { id: 'zoom-cross', label: 'Zoom chéo' },
+                        { id: 'wipe', label: 'Quét' },
+                        { id: 'slide-left', label: 'Trượt trái' },
+                        { id: 'slide-right', label: 'Trượt phải' },
+                      ] as Array<{ id: VideoTransition; label: string }>
+                    ).map((tr) => (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        className={`vm-chip ${transition === tr.id ? 'is-active' : ''}`}
+                        onClick={() => setTransition(tr.id)}
+                      >
+                        {tr.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {transition !== 'none' && (() => {
+                    const shortestClip =
+                      clips.length > 0 ? Math.min(...clips.map((c) => c.duration)) : globalClipDur;
+                    const effectiveTrans = Math.min(transitionDuration, Math.max(0.03, shortestClip * 0.3));
+                    const isCapped = effectiveTrans < transitionDuration - 0.01;
+                    return (
+                      <div className="vm-field" style={{ marginTop: 2 }}>
+                        <div className="vm-dur-all-head">
+                          <span>Tốc độ chuyển</span>
+                          <span className="vm-dur-all-val">
+                            {transitionDuration.toFixed(2)}s
+                            {isCapped ? ` (≈${effectiveTrans.toFixed(2)}s)` : ''}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={1.2}
+                          step={0.05}
+                          value={transitionDuration}
+                          onChange={(e) => setTransitionDuration(Number(e.target.value))}
+                        />
+                        <div className="vm-quick-dur-row">
+                          {TRANS_QUICK_CHIPS.map((v) => (
+                            <button
+                              key={v}
+                              type="button"
+                              className={`vm-chip-sm ${Math.abs(transitionDuration - v) < 0.02 ? 'is-active' : ''}`}
+                              onClick={() => setTransitionDuration(v)}
+                            >
+                              {v}s
+                            </button>
+                          ))}
+                        </div>
+                        {isCapped && (
+                          <small className="vm-hint-inline">
+                            Tự rút gọn còn {effectiveTrans.toFixed(2)}s để khớp clip ngắn ({shortestClip.toFixed(2)}s).
+                          </small>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div className="vm-insp-section">
+                  <div className="vm-insp-title">Thời lượng mặc định mỗi ảnh</div>
+                  <div className="vm-num-slider-row">
+                    <input
+                      type="range"
+                      min={MIN_CLIP_DURATION}
+                      max={MAX_CLIP_DURATION}
+                      step={0.1}
+                      value={globalClipDur}
+                      onChange={(e) => setGlobalClipDur(Number(e.target.value))}
+                    />
+                    <div className="vm-num-box">
+                      <input
+                        type="number"
+                        min={MIN_CLIP_DURATION}
+                        max={MAX_CLIP_DURATION}
+                        step={0.1}
+                        value={globalClipDur}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isFinite(v)) {
+                            setGlobalClipDur(Math.max(MIN_CLIP_DURATION, Math.min(MAX_CLIP_DURATION, v)));
+                          }
+                        }}
+                      />
+                      <span>s</span>
+                    </div>
+                  </div>
+                  <div className="vm-quick-dur-row">
+                    {DUR_QUICK_CHIPS.map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        className={`vm-chip-sm ${Math.abs(globalClipDur - v) < 0.05 ? 'is-active' : ''}`}
+                        onClick={() => handleApplyDurationToAll(v)}
+                      >
+                        {v}s
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={clips.length === 0}
+                    onClick={() => handleApplyDurationToAll(globalClipDur)}
+                  >
+                    Áp dụng {globalClipDur.toFixed(2)}s cho {clips.length} ảnh
+                  </button>
                 </div>
               </>
             )}
+
+            {/* TAB 2: SELECTED CLIP INSPECTOR */}
+            {inspTab === 'clip' && (() => {
+              if (!selectedClip) {
+                return (
+                  <div className="vm-insp-empty">
+                    <ImageIcon size={24} />
+                    <div>Bấm chọn 1 ảnh trên timeline bên dưới để chỉnh riêng thời lượng, chuyển động hoặc đổi vị trí.</div>
+                  </div>
+                );
+              }
+              const clipIdx = clips.findIndex((c) => c.clipId === selectedClip.clipId);
+              const clipPhoto = photoById.get(selectedClip.photoId);
+              const clipMotionVal = selectedClip.motion ?? 'inherit';
+              return (
+                <>
+                  <div className="vm-insp-section">
+                    <div className="vm-clip-card-head">
+                      {clipPhoto && (
+                        <img src={clipPhoto.imageUrl} alt="" className="vm-clip-card-thumb" />
+                      )}
+                      <div className="vm-clip-card-info">
+                        <strong>#{String(clipIdx + 1).padStart(2, '0')} / {clips.length}</strong>
+                        <span title={clipPhoto?.fileName}>{clipPhoto?.fileName ?? 'Ảnh'}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="vm-insp-section">
+                    <div className="vm-insp-title">Thời lượng clip này</div>
+                    <div className="vm-num-slider-row">
+                      <input
+                        type="range"
+                        min={MIN_CLIP_DURATION}
+                        max={MAX_CLIP_DURATION}
+                        step={0.1}
+                        value={selectedClip.duration}
+                        onChange={(e) =>
+                          handleUpdateClipDuration(selectedClip.clipId, Number(e.target.value))
+                        }
+                      />
+                      <div className="vm-num-box">
+                        <input
+                          type="number"
+                          min={MIN_CLIP_DURATION}
+                          max={MAX_CLIP_DURATION}
+                          step={0.1}
+                          value={selectedClip.duration}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (Number.isFinite(v)) handleUpdateClipDuration(selectedClip.clipId, v);
+                          }}
+                        />
+                        <span>s</span>
+                      </div>
+                    </div>
+                    <div className="vm-quick-dur-row">
+                      {DUR_QUICK_CHIPS.map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          className={`vm-chip-sm ${Math.abs(selectedClip.duration - v) < 0.05 ? 'is-active' : ''}`}
+                          onClick={() => handleUpdateClipDuration(selectedClip.clipId, v)}
+                        >
+                          {v}s
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => handleApplyDurationToAll(selectedClip.duration)}
+                    >
+                      Áp dụng {selectedClip.duration.toFixed(2)}s cho tất cả
+                    </button>
+                  </div>
+
+                  <div className="vm-insp-section">
+                    <div className="vm-insp-title">Chuyển động riêng</div>
+                    <div className="vm-chip-grid">
+                      {(
+                        [
+                          { id: 'inherit', label: 'Mặc định' },
+                          { id: 'none', label: 'Tĩnh' },
+                          { id: 'zoom-in', label: 'Zoom vào' },
+                          { id: 'zoom-out', label: 'Zoom ra' },
+                          { id: 'pan-left', label: 'Lia trái' },
+                          { id: 'pan-right', label: 'Lia phải' },
+                        ] as Array<{ id: VideoMotion | 'inherit'; label: string }>
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`vm-chip ${clipMotionVal === m.id ? 'is-active' : ''}`}
+                          onClick={() => handleUpdateClipMotion(selectedClip.clipId, m.id)}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="vm-insp-section">
+                    <div className="vm-insp-title">Thao tác clip</div>
+                    <div className="vm-clip-action-grid">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={clipIdx <= 0}
+                        onClick={() => handleNudgeClip(selectedClip.clipId, -1)}
+                      >
+                        <ArrowLeft size={12} /> Trước
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={clipIdx >= clips.length - 1}
+                        onClick={() => handleNudgeClip(selectedClip.clipId, 1)}
+                      >
+                        Sau <ArrowRight size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => handleDuplicateClip(selectedClip.clipId)}
+                      >
+                        <CopyPlus size={12} /> Nhân bản
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => handleRemoveClip(selectedClip.clipId)}
+                      >
+                        <Trash2 size={12} /> Xoá
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+
+            {/* TAB 3: COMPLETE AUDIO, TRIM & VISUAL SYNC CONSOLE */}
+            {inspTab === 'audio' && (() => {
+              if (!audioClip) {
+                return (
+                  <div className="vm-insp-empty">
+                    <Music size={24} />
+                    <div>Chưa có nhạc nền trong video.</div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Upload size={13} /> Chọn file nhạc
+                    </button>
+                    <small style={{ color: 'var(--text-muted)' }}>MP3, WAV, M4A, OGG</small>
+                  </div>
+                );
+              }
+
+              const diff = effectiveAudioDuration - totalVideoDuration;
+              const isSynced = Math.abs(diff) <= 0.15;
+              const maxDur = Math.max(totalVideoDuration, effectiveAudioDuration, 1);
+              const imgBarPct = Math.min(100, (totalVideoDuration / maxDur) * 100);
+              const audBarPct = Math.min(100, (effectiveAudioDuration / maxDur) * 100);
+              const maxCycleLen = Math.max(0.5, audioClip.buffer.duration - audioClip.trimStart);
+
+              return (
+                <>
+                  {/* Visual Duration Comparison & 3 Clear Sync Goals */}
+                  <div className="vm-insp-section">
+                    <div className="vm-sync-card">
+                      <div className="vm-sync-head">
+                        <span className={`vm-sync-badge ${isSynced ? 'is-ok' : diff < 0 ? 'is-short' : 'is-long'}`}>
+                          {isSynced
+                            ? '✓ Đã khớp nhau'
+                            : diff < 0
+                              ? `Nhạc thiếu ${Math.abs(diff).toFixed(1)}s`
+                              : `Nhạc dư ${diff.toFixed(1)}s`}
+                        </span>
+                        {audioCycleCount > 1.02 && (
+                          <span className="vm-loop-pill">
+                            ×{audioCycleCount.toFixed(audioCycleCount % 1 === 0 ? 0 : 1)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="vm-sync-bars">
+                        <div className="vm-sync-bar-row">
+                          <span className="vm-sync-bar-lbl">Ảnh</span>
+                          <div className="vm-sync-track">
+                            <div className="vm-sync-fill is-img" style={{ width: `${imgBarPct}%` }} />
+                          </div>
+                          <span className="vm-sync-bar-val">{formatTimecode(totalVideoDuration)}</span>
+                        </div>
+                        <div className="vm-sync-bar-row">
+                          <span className="vm-sync-bar-lbl">Nhạc</span>
+                          <div className="vm-sync-track">
+                            <div className="vm-sync-fill is-aud" style={{ width: `${audBarPct}%` }} />
+                          </div>
+                          <span className="vm-sync-bar-val">{formatTimecode(effectiveAudioDuration)}</span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn btn-sm vm-btn-fit-music"
+                        style={{ width: '100%' }}
+                        disabled={clips.length === 0}
+                        onClick={handleSmartBalance}
+                        title="Tự chọn số lần lặp nhạc + thời lượng mỗi ảnh (~1s–1.5s) và co giãn chuyển cảnh hợp lý"
+                      >
+                        <Sparkles size={12} /> Tự cân bằng thông minh
+                      </button>
+
+                      <div className="vm-sync-two-col">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={clips.length === 0}
+                          onClick={handleTrimAudioToVideo}
+                          title="Giữ nguyên thời lượng ảnh, tự lặp hoặc cắt nhạc cho vừa"
+                        >
+                          Nhạc theo ảnh
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={clips.length === 0}
+                          onClick={handleMatchPhotosToAudio}
+                          title="Giữ nguyên độ dài nhạc, chia đều tất cả ảnh & tự chỉnh chuyển cảnh"
+                        >
+                          Ảnh theo nhạc
+                        </button>
+                      </div>
+
+                      {smartSuggestion && (
+                        <div className="vm-hint-inline" style={{ color: '#fde68a' }}>
+                          Gợi ý: lặp {smartSuggestion.loopCount}× để mỗi ảnh đạt ~{smartSuggestion.perPhoto.toFixed(2)}s.
+                        </div>
+                      )}
+
+                      <div className="vm-target-inline-box">
+                        <div className="vm-dur-all-head">
+                          <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                            Đặt độ dài đích (không cắt nhạc)
+                          </span>
+                        </div>
+                        <div className="vm-target-row">
+                          <div className="vm-num-box">
+                            <input
+                              type="number"
+                              min={5}
+                              max={600}
+                              step={1}
+                              value={targetLenSec}
+                              onChange={(e) =>
+                                setTargetLenSec(Math.max(5, Math.min(600, Number(e.target.value) || 5)))
+                              }
+                            />
+                            <span>s</span>
+                          </div>
+                          {[15, 30, 60].map((v) => (
+                            <button
+                              key={v}
+                              type="button"
+                              className={`vm-chip-sm ${targetLenSec === v ? 'is-active' : ''}`}
+                              onClick={() => handleBalanceToTargetDuration(v)}
+                            >
+                              {v}s
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            style={{ height: 24, padding: '0 8px', fontSize: 10.5, marginLeft: 'auto' }}
+                            disabled={clips.length === 0}
+                            onClick={() => handleBalanceToTargetDuration(targetLenSec)}
+                          >
+                            Cân bằng
+                          </button>
+                        </div>
+                        {clips.length > 0 && (() => {
+                          const p = computeBalancedPlanForTargetDuration(
+                            targetLenSec,
+                            audioClip.duration,
+                            clips.length
+                          );
+                          return (
+                            <small className="vm-hint-inline">
+                              → {p.loopCount} vòng nguyên = <strong>{formatTimecode(p.totalDuration)}</strong> ({p.perPhoto.toFixed(2)}s/ảnh, chuyển {p.transitionDuration.toFixed(2)}s)
+                            </small>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Loop Mode */}
+                  <div className="vm-insp-section">
+                    <div className="vm-insp-title">Lặp bài nhạc</div>
+                    <div className="vm-loop-btn-row">
+                      <button
+                        type="button"
+                        className={`vm-chip ${audioClip.loopMode === 'once' ? 'is-active' : ''}`}
+                        onClick={() => handleSetAudioLoopMode('once', 1)}
+                      >
+                        1×
+                      </button>
+                      <button
+                        type="button"
+                        className={`vm-chip ${audioClip.loopMode === 'count' && audioClip.loopCount === 2 ? 'is-active' : ''}`}
+                        onClick={() => handleSetAudioLoopMode('count', 2)}
+                      >
+                        2×
+                      </button>
+                      <button
+                        type="button"
+                        className={`vm-chip ${audioClip.loopMode === 'count' && audioClip.loopCount === 3 ? 'is-active' : ''}`}
+                        onClick={() => handleSetAudioLoopMode('count', 3)}
+                      >
+                        3×
+                      </button>
+                      <button
+                        type="button"
+                        className={`vm-chip ${audioClip.loopMode === 'auto-loop' ? 'is-active' : ''}`}
+                        onClick={() => handleSetAudioLoopMode('auto-loop')}
+                      >
+                        Tự lặp
+                      </button>
+                      <button
+                        type="button"
+                        className={`vm-chip ${audioClip.loopMode === 'auto-trim' ? 'is-active' : ''}`}
+                        onClick={() => handleSetAudioLoopMode('auto-trim')}
+                      >
+                        Tự cắt
+                      </button>
+                    </div>
+                    {audioClip.loopMode === 'count' && (
+                      <div className="vm-loop-count-row">
+                        <span>Số vòng:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          className="vm-loop-input"
+                          value={audioClip.loopCount}
+                          onChange={(e) => handleSetAudioLoopMode('count', Number(e.target.value) || 1)}
+                        />
+                        <span className="vm-loop-total">= {formatTimecode(effectiveAudioDuration)}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Trim sliders */}
+                  <div className="vm-insp-section">
+                    <div className="vm-insp-title">Cắt đoạn nhạc</div>
+                    <div className="vm-field">
+                      <div className="vm-dur-all-head">
+                        <span>Bắt đầu từ</span>
+                        <span className="vm-dur-all-val">{formatTimecode(audioClip.trimStart)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, audioClip.buffer.duration - 0.5)}
+                        step={0.1}
+                        value={audioClip.trimStart}
+                        onChange={(e) => {
+                          const nextTrim = Number(e.target.value);
+                          setAudioClip((p) =>
+                            p
+                              ? {
+                                  ...p,
+                                  trimStart: nextTrim,
+                                  duration: Math.max(0.5, Math.min(p.duration, p.buffer.duration - nextTrim)),
+                                }
+                              : p
+                          );
+                        }}
+                      />
+                    </div>
+                    <div className="vm-field">
+                      <div className="vm-dur-all-head">
+                        <span>Độ dài 1 vòng</span>
+                        <span className="vm-dur-all-val">{formatTimecode(audioClip.duration)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={maxCycleLen}
+                        step={0.1}
+                        value={Math.min(audioClip.duration, maxCycleLen)}
+                        onChange={(e) => {
+                          const nextDur = Number(e.target.value);
+                          setAudioClip((p) => (p ? { ...p, duration: nextDur } : p));
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Volume & Fade */}
+                  <div className="vm-insp-section">
+                    <div className="vm-insp-title">Âm lượng &amp; Mượt đầu/cuối</div>
+                    <div className="vm-field">
+                      <div className="vm-dur-all-head">
+                        <span>Âm lượng</span>
+                        <span className="vm-dur-all-val">{Math.round(audioClip.volume * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={audioClip.volume}
+                        onChange={(e) =>
+                          setAudioClip((p) => (p ? { ...p, volume: Number(e.target.value) } : p))
+                        }
+                      />
+                    </div>
+                    <div className="vm-sync-two-col">
+                      <div className="vm-field">
+                        <div className="vm-dur-all-head">
+                          <span>Fade In</span>
+                          <span className="vm-dur-all-val">{audioClip.fadeIn.toFixed(1)}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={3}
+                          step={0.1}
+                          value={audioClip.fadeIn}
+                          onChange={(e) =>
+                            setAudioClip((p) => (p ? { ...p, fadeIn: Number(e.target.value) } : p))
+                          }
+                        />
+                      </div>
+                      <div className="vm-field">
+                        <div className="vm-dur-all-head">
+                          <span>Fade Out</span>
+                          <span className="vm-dur-all-val">{audioClip.fadeOut.toFixed(1)}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={3}
+                          step={0.1}
+                          value={audioClip.fadeOut}
+                          onChange={(e) =>
+                            setAudioClip((p) => (p ? { ...p, fadeOut: Number(e.target.value) } : p))
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="vm-sync-two-col" style={{ marginTop: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        Đổi nhạc
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => {
+                          stopPlayback();
+                          setAudioClip(null);
+                          setSelectedAudio(false);
+                          void clearVideoAudioBlob(workspaceKey);
+                        }}
+                      >
+                        <Trash2 size={12} /> Xoá nhạc
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
-
-          {selectedClip && (
-            <div className="vm-insp-section">
-              <div className="vm-insp-title">Ảnh đang chọn</div>
-              <div className="vm-field">
-                <span>Thời lượng: {selectedClip.duration.toFixed(1)}s</span>
-                <input
-                  type="range"
-                  min={MIN_CLIP_DURATION}
-                  max={MAX_CLIP_DURATION}
-                  step={0.1}
-                  value={selectedClip.duration}
-                  onChange={(e) =>
-                    handleUpdateClipDuration(selectedClip.clipId, Number(e.target.value))
-                  }
-                />
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => handleApplyDurationToAll(selectedClip.duration)}
-              >
-                Áp dụng {selectedClip.duration.toFixed(1)}s cho tất cả
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-danger"
-                onClick={() => handleRemoveClip(selectedClip.clipId)}
-              >
-                <Trash2 size={12} /> Xoá ảnh khỏi timeline
-              </button>
-            </div>
-          )}
-
-          {selectedAudio && audioClip && (
-            <div className="vm-insp-section">
-              <div className="vm-insp-title">Âm thanh</div>
-              <div className="vm-field">
-                <span>Âm lượng: {Math.round(audioClip.volume * 100)}%</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={audioClip.volume}
-                  onChange={(e) =>
-                    setAudioClip((p) => (p ? { ...p, volume: Number(e.target.value) } : p))
-                  }
-                />
-              </div>
-              <div className="vm-field">
-                <span>Fade In: {audioClip.fadeIn.toFixed(1)}s</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={3}
-                  step={0.1}
-                  value={audioClip.fadeIn}
-                  onChange={(e) =>
-                    setAudioClip((p) => (p ? { ...p, fadeIn: Number(e.target.value) } : p))
-                  }
-                />
-              </div>
-              <div className="vm-field">
-                <span>Fade Out: {audioClip.fadeOut.toFixed(1)}s</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={3}
-                  step={0.1}
-                  value={audioClip.fadeOut}
-                  onChange={(e) =>
-                    setAudioClip((p) => (p ? { ...p, fadeOut: Number(e.target.value) } : p))
-                  }
-                />
-              </div>
-              <button type="button" className="btn btn-sm" onClick={handleTrimAudioToVideo}>
-                Cắt nhạc khớp tổng ảnh
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={clips.length === 0}
-                onClick={handleMatchPhotosToAudio}
-              >
-                Chia đều ảnh theo nhạc
-              </button>
-            </div>
-          )}
         </aside>
       </div>
 
@@ -1797,29 +2589,56 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
         <div className="vm-tl-toolbar">
           <div className="vm-tl-tools-left">
             <span className="vm-tl-label">Timeline</span>
+            <div className="vm-tl-target-group" title="Đặt tổng độ dài video mong muốn — tự chọn số vòng nhạc nguyên (không cắt nhạc), chia đều ảnh và chỉnh chuyển cảnh mượt!">
+              <span className="vm-tl-target-lbl">Độ dài đích</span>
+              <input
+                type="number"
+                min={5}
+                max={600}
+                step={1}
+                className="vm-tl-target-input"
+                value={targetLenSec}
+                onChange={(e) =>
+                  setTargetLenSec(Math.max(5, Math.min(600, Number(e.target.value) || 5)))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleBalanceToTargetDuration(targetLenSec);
+                  }
+                }}
+              />
+              <span className="vm-tl-target-unit">s</span>
+              {[15, 30, 60].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`vm-tl-chip ${targetLenSec === v ? 'is-active' : ''}`}
+                  onClick={() => handleBalanceToTargetDuration(v)}
+                >
+                  {v}s
+                </button>
+              ))}
+              <button
+                type="button"
+                className="btn btn-sm vm-btn-fit-music"
+                style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                disabled={clips.length === 0}
+                onClick={() => handleBalanceToTargetDuration(targetLenSec)}
+              >
+                Cân bằng
+              </button>
+            </div>
             {audioClip && (
               <>
+                <span className="gal-divider" />
                 <button
                   type="button"
                   className="btn btn-sm btn-ghost"
                   onClick={handleSmartBalance}
                   disabled={clips.length === 0}
                 >
-                  Cân bằng tự động
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() =>
-                    handleSetAudioLoopMode(
-                      audioClip.loopMode === 'auto-loop' ? 'once' : 'auto-loop'
-                    )
-                  }
-                >
-                  {audioClip.loopMode === 'auto-loop' ? 'Đang tự lặp nhạc' : 'Tự lặp nhạc'}
-                </button>
-                <button type="button" className="btn btn-sm btn-ghost" onClick={handleTrimAudioToVideo}>
-                  Nhạc vừa ảnh
+                  Tự cân bằng
                 </button>
                 <button
                   type="button"
@@ -1952,6 +2771,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                           stopPlayback();
                           setSelectedClipId(clip.clipId);
                           setSelectedAudio(false);
+                          setInspTab('clip');
                           setCurrentTime(getClipStartTime(clip.clipId));
                         }}
                         onContextMenu={(e) => {
@@ -2004,12 +2824,13 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                 )}
               </div>
 
-              {/* Audio Track — supports dragging external audio or image files directly onto it */}
+              {/* Audio Track — accepts songs dragged from Music Library OR external audio/image files */}
               <div
                 className={`vm-track vm-track-audio is-last ${extDragZone === 'audio' ? 'is-ext-dragover' : ''}`}
                 style={{ height: 64 }}
                 onDragOver={(e) => {
-                  if (!isExternalFileDrag(e)) return;
+                  const isLibSong = Array.from(e.dataTransfer.types).includes(DRAG_SONG_MIME);
+                  if (!isExternalFileDrag(e) && !isLibSong) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = 'copy';
                   if (extDragZone !== 'audio') setExtDragZone('audio');
@@ -2020,6 +2841,18 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                   }
                 }}
                 onDrop={(e) => {
+                  const songId = e.dataTransfer.getData(DRAG_SONG_MIME);
+                  if (songId) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setExtDragZone(null);
+                    const found = musicLibrary.find((it) => it.id === songId);
+                    if (found) {
+                      stopLibraryPreview();
+                      void applyAudioBlobToTimeline(found.name, found.blob, false);
+                    }
+                    return;
+                  }
                   if (!isExternalFileDrag(e)) return;
                   e.preventDefault();
                   e.stopPropagation();
@@ -2028,16 +2861,31 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                 }}
               >
                 {!audioClip ? (
-                  <button
-                    type="button"
-                    className="vm-audio-empty-drop"
-                    onClick={() => {
-                      setBinTab('audio');
-                      fileInputRef.current?.click();
-                    }}
-                  >
-                    + Kéo thả hoặc bấm để thêm âm thanh / ảnh từ bên ngoài (MP3, WAV, M4A, JPG, PNG…)
-                  </button>
+                  <div className="vm-audio-empty-row">
+                    <button
+                      type="button"
+                      className="vm-audio-empty-drop"
+                      onClick={() => setBinTab('audio')}
+                      title="Mở danh sách nhạc đã lưu để nghe thử & kéo thả"
+                    >
+                      <Music size={12.5} />
+                      <span>
+                        Chọn từ danh sách nhạc{musicLibrary.length > 0 ? ` (${musicLibrary.length})` : ''}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="vm-audio-empty-drop is-file"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Chọn file nhạc từ máy tính (MP3, WAV, M4A, OGG)"
+                    >
+                      <Upload size={12.5} />
+                      <span>Thêm file từ máy tính</span>
+                    </button>
+                    <span className="vm-audio-empty-hint">
+                      hoặc kéo thả bài hát / file MP3 vào đây
+                    </span>
+                  </div>
                 ) : (() => {
                   const effDur = effectiveAudioDuration;
                   const cycleDur = Math.max(0.1, audioClip.duration);
@@ -2055,7 +2903,10 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                         left: audioClip.startTime * pxPerSec,
                         width: totalWidthPx,
                       }}
-                      onPointerDown={(e) => startAudioDrag('move', e)}
+                      onPointerDown={(e) => {
+                        setInspTab('audio');
+                        startAudioDrag('move', e);
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();

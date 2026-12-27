@@ -4,13 +4,17 @@ import { getOutputDimensions, renderTransformedPhoto } from './imageTransform';
 
 export type VideoAspectRatio = '9:16' | '1:1' | '16:9' | 'original';
 export type VideoFitMode = 'cover' | 'blur-fit';
+export type VideoBgStyle = 'blur' | 'color';
+export type VideoMotion = 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
 export type VideoTransition =
   | 'none'
   | 'fade'
   | 'zoom'
   | 'zoom-out'
   | 'slide-left'
-  | 'slide-right';
+  | 'slide-right'
+  | 'wipe'
+  | 'zoom-cross';
 export type AudioLoopMode = 'once' | 'count' | 'auto-loop' | 'auto-trim';
 export type VideoExportFormat = 'mp4' | 'webm-vp9' | 'webm-vp8';
 export type VideoExportQuality = '720p' | '1080p' | '1080p-hq';
@@ -90,6 +94,17 @@ export interface VideoClip {
   clipId: string;
   photoId: string;
   duration: number; // seconds
+  motion?: VideoMotion | 'inherit'; // optional per-clip motion override
+}
+
+export interface VideoRenderOptions {
+  fitMode: VideoFitMode;
+  bgStyle?: VideoBgStyle;
+  bgBlur?: number; // 0..40
+  bgColor?: string;
+  motion?: VideoMotion;
+  transition: VideoTransition;
+  transitionDuration?: number;
 }
 
 export interface AudioTrackClip {
@@ -172,6 +187,69 @@ export function computeSmartSync(
   }
   const perPhoto = Math.max(0.2, Math.min(15, Math.round(rawPerPhoto * 100) / 100));
   return { loopCount: 1, loopMode: 'once', perPhoto, totalAudioDur: cycleDuration };
+}
+
+/**
+ * Compute an exact NO-CUT balanced plan for a desired target video length `targetSec`.
+ * Always snaps audio to the nearest whole integer number of loops (`k * cycleDur`) so
+ * the music never gets cut off mid-verse, then spreads all photos evenly across `k * cycleDur`
+ * (absorbing rounding remainder on the final clip) and scales transition duration safely!
+ */
+export function computeBalancedPlanForTargetDuration(
+  targetSec: number,
+  cycleDuration: number | null,
+  clipCount: number
+): {
+  loopCount: number;
+  loopMode: AudioLoopMode;
+  totalDuration: number;
+  perPhoto: number;
+  lastClipDur: number;
+  transitionDuration: number;
+} {
+  const safeTarget = Math.max(1, Math.min(600, targetSec));
+  if (clipCount <= 0) {
+    return {
+      loopCount: 1,
+      loopMode: 'once',
+      totalDuration: safeTarget,
+      perPhoto: 2.5,
+      lastClipDur: 2.5,
+      transitionDuration: 0.35,
+    };
+  }
+
+  let loopCount = 1;
+  let totalDuration = safeTarget;
+  let loopMode: AudioLoopMode = 'once';
+
+  if (cycleDuration && cycleDuration > 0.1) {
+    // Snap strictly to the nearest WHOLE number of loops so music is NEVER cut!
+    loopCount = Math.max(1, Math.min(30, Math.round(safeTarget / cycleDuration)));
+    totalDuration = Math.round(cycleDuration * loopCount * 100) / 100;
+    loopMode = loopCount > 1 ? 'count' : 'once';
+  }
+
+  const exactPerPhoto = totalDuration / clipCount;
+  const perPhoto = Math.max(0.2, Math.min(15, Math.floor(exactPerPhoto * 100) / 100));
+  const usedBeforeLast = perPhoto * Math.max(0, clipCount - 1);
+  const rawLast = Math.round((totalDuration - usedBeforeLast) * 100) / 100;
+  const lastClipDur = Math.max(0.2, Math.min(15, rawLast));
+
+  // Scale transition proportionally (25% of clip length, clamped cleanly between 0.05s and 0.50s)
+  const transitionDuration = Math.max(
+    0.05,
+    Math.min(0.5, Math.round(perPhoto * 0.25 * 20) / 20)
+  );
+
+  return {
+    loopCount,
+    loopMode,
+    totalDuration,
+    perPhoto,
+    lastClipDur,
+    transitionDuration,
+  };
 }
 
 /**
@@ -380,7 +458,11 @@ function drawFittedImage(
   canvasH: number,
   fitMode: VideoFitMode,
   zoomScale = 1,
-  alpha = 1
+  alpha = 1,
+  bgStyle: VideoBgStyle = 'blur',
+  bgBlur = 24,
+  bgColor = '#0a0c10',
+  panOffsetXFrac = 0
 ) {
   const sw = drawable.width;
   const sh = drawable.height;
@@ -390,26 +472,28 @@ function drawFittedImage(
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
 
   if (fitMode === 'blur-fit') {
-    // Draw soft blurred backdrop filling the entire frame
-    const bgScale = Math.max(canvasW / sw, canvasH / sh) * 1.12;
-    const bw = sw * bgScale;
-    const bh = sh * bgScale;
-    ctx.save();
-    ctx.filter = 'blur(26px) brightness(0.62)';
-    ctx.drawImage(drawable, (canvasW - bw) / 2, (canvasH - bh) / 2, bw, bh);
-    ctx.restore();
+    if (bgStyle === 'color') {
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(0, 0, canvasW, canvasH);
+    } else {
+      const bgScale = Math.max(canvasW / sw, canvasH / sh) * 1.12;
+      const bw = sw * bgScale;
+      const bh = sh * bgScale;
+      ctx.save();
+      ctx.filter = bgBlur > 0 ? `blur(${Math.max(0, Math.min(44, bgBlur))}px) brightness(0.62)` : 'brightness(0.62)';
+      ctx.drawImage(drawable, (canvasW - bw) / 2, (canvasH - bh) / 2, bw, bh);
+      ctx.restore();
+    }
 
-    // Draw crisp foreground photo fitted inside frame
     const fgScale = Math.min(canvasW / sw, canvasH / sh) * zoomScale;
     const fw = sw * fgScale;
     const fh = sh * fgScale;
-    ctx.drawImage(drawable, (canvasW - fw) / 2, (canvasH - fh) / 2, fw, fh);
+    ctx.drawImage(drawable, (canvasW - fw) / 2 + panOffsetXFrac * canvasW, (canvasH - fh) / 2, fw, fh);
   } else {
-    // Cover full frame cleanly
     const scale = Math.max(canvasW / sw, canvasH / sh) * zoomScale;
     const dw = sw * scale;
     const dh = sh * scale;
-    ctx.drawImage(drawable, (canvasW - dw) / 2, (canvasH - dh) / 2, dw, dh);
+    ctx.drawImage(drawable, (canvasW - dw) / 2 + panOffsetXFrac * canvasW, (canvasH - dh) / 2, dw, dh);
   }
 
   ctx.restore();
@@ -420,6 +504,25 @@ function easeOutCubic(t: number): number {
   return 1 - u * u * u;
 }
 
+function computeClipMotionTransform(
+  effectiveMotion: VideoMotion,
+  progress: number
+): { zoomScale: number; panXFrac: number } {
+  const p = Math.max(0, Math.min(1, progress));
+  switch (effectiveMotion) {
+    case 'zoom-in':
+      return { zoomScale: 1 + p * 0.08, panXFrac: 0 };
+    case 'zoom-out':
+      return { zoomScale: 1.08 - p * 0.08, panXFrac: 0 };
+    case 'pan-left':
+      return { zoomScale: 1.06, panXFrac: 0.025 - p * 0.05 };
+    case 'pan-right':
+      return { zoomScale: 1.06, panXFrac: -0.025 + p * 0.05 };
+    default:
+      return { zoomScale: 1, panXFrac: 0 };
+  }
+}
+
 function drawFittedImageOffset(
   ctx: CanvasRenderingContext2D,
   drawable: HTMLCanvasElement,
@@ -428,11 +531,15 @@ function drawFittedImageOffset(
   fitMode: VideoFitMode,
   offsetX: number,
   zoomScale = 1,
-  alpha = 1
+  alpha = 1,
+  bgStyle: VideoBgStyle = 'blur',
+  bgBlur = 24,
+  bgColor = '#0a0c10',
+  panOffsetXFrac = 0
 ) {
   ctx.save();
   ctx.translate(offsetX, 0);
-  drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, alpha);
+  drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, alpha, bgStyle, bgBlur, bgColor, panOffsetXFrac);
   ctx.restore();
 }
 
@@ -445,9 +552,17 @@ export function renderVideoFrame(
   bakedMap: Map<string, HTMLCanvasElement>,
   fitMode: VideoFitMode,
   transition: VideoTransition,
-  transitionDuration = DEFAULT_TRANSITION_DURATION
+  transitionDuration = DEFAULT_TRANSITION_DURATION,
+  opts?: Partial<Pick<VideoRenderOptions, 'bgStyle' | 'bgBlur' | 'bgColor' | 'motion'>>
 ) {
-  ctx.fillStyle = '#07090d';
+  const bgStyle: VideoBgStyle = opts?.bgStyle ?? 'blur';
+  const bgBlur = opts?.bgBlur ?? 24;
+  const bgColor = opts?.bgColor ?? '#0a0c10';
+  const defaultMotion: VideoMotion =
+    opts?.motion ??
+    (transition === 'zoom' ? 'zoom-in' : transition === 'zoom-out' ? 'zoom-out' : 'none');
+
+  ctx.fillStyle = bgStyle === 'color' ? bgColor : '#07090d';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
   if (clips.length === 0) return;
@@ -471,15 +586,19 @@ export function renderVideoFrame(
   if (!drawable) return;
 
   const progress = clip.duration > 0 ? localTime / clip.duration : 0;
-  const zoomScale =
-    transition === 'zoom'
-      ? 1 + progress * 0.08
-      : transition === 'zoom-out'
-        ? 1.08 - progress * 0.08
-        : 1;
+  const clipMotion: VideoMotion =
+    clip.motion && clip.motion !== 'inherit' ? clip.motion : defaultMotion;
+  const { zoomScale, panXFrac } = computeClipMotionTransform(clipMotion, progress);
+
+  const hasInterClipTransition =
+    transition === 'fade' ||
+    transition === 'slide-left' ||
+    transition === 'slide-right' ||
+    transition === 'wipe' ||
+    transition === 'zoom-cross';
 
   // Safe auto-clamped transition length (never exceeds 30% of either adjacent clip!)
-  if (activeIdx > 0 && (transition === 'fade' || transition === 'slide-left' || transition === 'slide-right')) {
+  if (activeIdx > 0 && hasInterClipTransition) {
     const prevClip = clips[activeIdx - 1];
     const safeTrans = Math.min(
       Math.max(0.03, transitionDuration),
@@ -489,31 +608,54 @@ export function renderVideoFrame(
     if (localTime < safeTrans) {
       const prevDrawable = bakedMap.get(prevClip.photoId);
       const t = easeOutCubic(localTime / safeTrans);
+      const prevMotion: VideoMotion =
+        prevClip.motion && prevClip.motion !== 'inherit' ? prevClip.motion : defaultMotion;
+      const prevEndTf = computeClipMotionTransform(prevMotion, 1);
+
       if (transition === 'fade') {
         if (prevDrawable) {
-          drawFittedImage(ctx, prevDrawable, canvasW, canvasH, fitMode, 1, 1);
+          drawFittedImage(ctx, prevDrawable, canvasW, canvasH, fitMode, prevEndTf.zoomScale, 1, bgStyle, bgBlur, bgColor, prevEndTf.panXFrac);
         }
-        drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, t);
+        drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, t, bgStyle, bgBlur, bgColor, panXFrac);
+        return;
+      }
+      if (transition === 'zoom-cross') {
+        if (prevDrawable) {
+          drawFittedImage(ctx, prevDrawable, canvasW, canvasH, fitMode, prevEndTf.zoomScale * (1 + t * 0.14), 1 - t, bgStyle, bgBlur, bgColor, prevEndTf.panXFrac);
+        }
+        drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale * (0.92 + t * 0.08), t, bgStyle, bgBlur, bgColor, panXFrac);
+        return;
+      }
+      if (transition === 'wipe') {
+        if (prevDrawable) {
+          drawFittedImage(ctx, prevDrawable, canvasW, canvasH, fitMode, prevEndTf.zoomScale, 1, bgStyle, bgBlur, bgColor, prevEndTf.panXFrac);
+        }
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, canvasW * t, canvasH);
+        ctx.clip();
+        drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, 1, bgStyle, bgBlur, bgColor, panXFrac);
+        ctx.restore();
         return;
       }
       if (transition === 'slide-left') {
         if (prevDrawable) {
-          drawFittedImageOffset(ctx, prevDrawable, canvasW, canvasH, fitMode, -canvasW * t, 1, 1);
+          drawFittedImageOffset(ctx, prevDrawable, canvasW, canvasH, fitMode, -canvasW * t, prevEndTf.zoomScale, 1, bgStyle, bgBlur, bgColor, prevEndTf.panXFrac);
         }
-        drawFittedImageOffset(ctx, drawable, canvasW, canvasH, fitMode, canvasW * (1 - t), 1, 1);
+        drawFittedImageOffset(ctx, drawable, canvasW, canvasH, fitMode, canvasW * (1 - t), zoomScale, 1, bgStyle, bgBlur, bgColor, panXFrac);
         return;
       }
       if (transition === 'slide-right') {
         if (prevDrawable) {
-          drawFittedImageOffset(ctx, prevDrawable, canvasW, canvasH, fitMode, canvasW * t, 1, 1);
+          drawFittedImageOffset(ctx, prevDrawable, canvasW, canvasH, fitMode, canvasW * t, prevEndTf.zoomScale, 1, bgStyle, bgBlur, bgColor, prevEndTf.panXFrac);
         }
-        drawFittedImageOffset(ctx, drawable, canvasW, canvasH, fitMode, -canvasW * (1 - t), 1, 1);
+        drawFittedImageOffset(ctx, drawable, canvasW, canvasH, fitMode, -canvasW * (1 - t), zoomScale, 1, bgStyle, bgBlur, bgColor, panXFrac);
         return;
       }
     }
   }
 
-  drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, 1);
+  drawFittedImage(ctx, drawable, canvasW, canvasH, fitMode, zoomScale, 1, bgStyle, bgBlur, bgColor, panXFrac);
 }
 
 export async function exportVideoWebM(opts: {
@@ -522,6 +664,10 @@ export async function exportVideoWebM(opts: {
   bakedMap: Map<string, HTMLCanvasElement>;
   aspect: VideoAspectRatio;
   fitMode: VideoFitMode;
+  bgStyle?: VideoBgStyle;
+  bgBlur?: number;
+  bgColor?: string;
+  motion?: VideoMotion;
   transition: VideoTransition;
   transitionDuration?: number;
   format?: VideoExportFormat;
@@ -639,7 +785,8 @@ export async function exportVideoWebM(opts: {
     };
 
     // Draw first frame immediately before starting recorder
-    renderVideoFrame(ctx, w, h, opts.clips, 0, opts.bakedMap, opts.fitMode, opts.transition, transDur);
+    const renderOpts = { bgStyle: opts.bgStyle, bgBlur: opts.bgBlur, bgColor: opts.bgColor, motion: opts.motion };
+    renderVideoFrame(ctx, w, h, opts.clips, 0, opts.bakedMap, opts.fitMode, opts.transition, transDur, renderOpts);
     recorder.start(200);
     const startWall = performance.now();
 
@@ -647,7 +794,7 @@ export async function exportVideoWebM(opts: {
       if (settled) return;
       const elapsed = (performance.now() - startWall) / 1000;
       const t = Math.min(totalDuration, elapsed);
-      renderVideoFrame(ctx, w, h, opts.clips, t, opts.bakedMap, opts.fitMode, opts.transition, transDur);
+      renderVideoFrame(ctx, w, h, opts.clips, t, opts.bakedMap, opts.fitMode, opts.transition, transDur, renderOpts);
       opts.onProgress(Math.min(1, t / totalDuration));
 
       if (elapsed >= totalDuration) {

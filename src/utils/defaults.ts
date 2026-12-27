@@ -1,4 +1,5 @@
 import { AppSettings, LayerStyleTemplate, TextLayer } from '../types';
+import { BUILTIN_BATCH_RULES } from './batchCode';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   jpegQuality: 0.95,
@@ -8,6 +9,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoFocusNewText: true,
   keepEditableBackup: true,
   defaultText: 'Nhập chữ ở đây',
+  albumRenameMode: 'prefix',
+  albumRenameRule: {
+    ...BUILTIN_BATCH_RULES[0],
+    tokens: BUILTIN_BATCH_RULES[0].tokens.map((t) => ({ ...t })),
+  },
+  albumRenameDate: '',
+  usedAlbumPrefixes: [],
 };
 
 export const DEFAULT_STYLE_TEMPLATE: LayerStyleTemplate = {

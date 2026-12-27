@@ -123,6 +123,10 @@ export interface AppSettings {
   autoFocusNewText: boolean;
   keepEditableBackup: boolean;
   defaultText: string;
+  albumRenameMode?: 'prefix' | 'rule';
+  albumRenameRule?: import('./utils/batchCode').BatchRuleConfig;
+  albumRenameDate?: string; // '' = always today
+  usedAlbumPrefixes?: string[];
 }
 
 export interface SaveImageRequest {
@@ -213,6 +217,8 @@ export interface GalleryItemSnapshot {
   fileVersion: number;
   thumbUrl: string;
   rotate90?: 0 | 90 | 180 | 270;
+  hasText?: boolean;
+  hasBatchText?: boolean;
 }
 
 export interface VideoPhotoSyncSnapshot {
@@ -244,6 +250,10 @@ export type GallerySyncMessage =
       folderName: string;
       items: GalleryItemSnapshot[];
       currentId: string | null;
+      fonts?: string[];
+      albumRenameMode?: 'prefix' | 'rule';
+      albumRenameRule?: import('./utils/batchCode').BatchRuleConfig;
+      albumRenameDate?: string;
     }
   | {
       type: 'gallery:apply-order';
@@ -253,6 +263,8 @@ export type GallerySyncMessage =
     }
   | { type: 'gallery:select-image'; imageId: string }
   | { type: 'gallery:rotate-image'; imageId: string; delta: 90 | -90 }
+  | { type: 'gallery:batch-apply'; payload: unknown }
+  | { type: 'gallery:batch-delete'; payload: unknown }
   | { type: 'gallery:applied'; ok: boolean; message: string };
 
 export interface AlbumLoadResult {

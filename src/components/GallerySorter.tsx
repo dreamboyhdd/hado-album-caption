@@ -14,9 +14,20 @@ import {
   PenLine,
   RotateCcw,
   RotateCw,
+  Settings,
+  Tag,
   X,
 } from 'lucide-react';
 import { GalleryItemSnapshot } from '../types';
+import {
+  BatchRuleConfig,
+  BatchTextApplyPayload,
+  BatchTextDeletePayload,
+  buildRuleFileName,
+  BUILTIN_BATCH_RULES,
+  getTodayDateStr,
+} from '../utils/batchCode';
+import { BatchTextModal } from './BatchTextModal';
 import {
   buildPrefixedName,
   ensureUniqueFileNames,
@@ -29,11 +40,19 @@ interface GallerySorterProps {
   folderName: string;
   items: GalleryItemSnapshot[];
   currentId: string | null;
+  fonts?: string[];
+  defaultFontFamily?: string;
+  albumRenameMode?: 'prefix' | 'rule';
+  albumRenameRule?: BatchRuleConfig;
+  albumRenameDate?: string;
   isApplying?: boolean;
   statusMessage?: string | null;
   onApply: (orderedIds: string[], addPrefix: boolean, separator: PrefixSeparator) => Promise<void> | void;
   onSelectImage: (imageId: string) => void;
   onRotateImage?: (imageId: string, delta: 90 | -90) => void;
+  onBatchApply?: (payload: BatchTextApplyPayload) => void;
+  onBatchDelete?: (payload: BatchTextDeletePayload) => void;
+  onOpenRenameSettings?: () => void;
   onPopOut?: () => void;
   onClose: () => void;
 }
@@ -66,11 +85,19 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
   folderName,
   items,
   currentId,
+  fonts = [],
+  defaultFontFamily,
+  albumRenameMode = 'prefix',
+  albumRenameRule,
+  albumRenameDate = '',
   isApplying = false,
   statusMessage = null,
   onApply,
   onSelectImage,
   onRotateImage,
+  onBatchApply,
+  onBatchDelete,
+  onOpenRenameSettings,
   onPopOut,
   onClose,
 }) => {
@@ -78,6 +105,7 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
   const [gridSize, setGridSize] = useState<GridSize>('md');
   const [addPrefix, setAddPrefix] = useState<boolean>(true);
   const [separator, setSeparator] = useState<PrefixSeparator>('_');
+  const [showBatchModal, setShowBatchModal] = useState<boolean>(false);
   const [orderedIds, setOrderedIds] = useState<string[]>(() => items.map((i) => i.id));
   const [activeDrag, setActiveDrag] = useState<ActiveDragVisual | null>(null);
   const [applyPhase, setApplyPhase] = useState<'idle' | 'loading' | 'fading'>('idle');
@@ -164,13 +192,27 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
     return list;
   }, [orderedIds, itemById]);
 
+  const effectiveRenameRule = albumRenameRule ?? BUILTIN_BATCH_RULES[0];
+  const effectiveRenameDate = albumRenameDate || getTodayDateStr();
+
   const previewNames = useMemo(() => {
     if (!addPrefix) return orderedItems.map((i) => i.fileName);
-    const raw = orderedItems.map((i, idx) =>
-      buildPrefixedName(i.fileName, idx, orderedItems.length, separator)
-    );
+    const raw =
+      albumRenameMode === 'rule'
+        ? orderedItems.map((i, idx) =>
+            buildRuleFileName(
+              effectiveRenameRule,
+              effectiveRenameDate,
+              i.ext,
+              effectiveRenameRule.startNumber + idx,
+              effectiveRenameRule.startNumber + orderedItems.length - 1
+            )
+          )
+        : orderedItems.map((i, idx) =>
+            buildPrefixedName(i.fileName, idx, orderedItems.length, separator)
+          );
     return ensureUniqueFileNames(raw);
-  }, [orderedItems, addPrefix, separator]);
+  }, [orderedItems, addPrefix, separator, albumRenameMode, effectiveRenameRule, effectiveRenameDate]);
 
   const orderChanged = useMemo(() => {
     if (orderedItems.length !== items.length) return true;
@@ -715,15 +757,30 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
         </div>
 
         <div className="gallery-cmd-right">
+          {onBatchApply && onBatchDelete && (
+            <>
+              <button
+                type="button"
+                className="gal-btn gal-btn-subtle"
+                onClick={() => setShowBatchModal(true)}
+                disabled={orderedItems.length === 0}
+                title="Thêm text / đánh mã sản phẩm & brand hàng loạt theo bộ quy tắc"
+              >
+                <Tag size={13.5} />
+                <span>Đánh mã / Brand</span>
+              </button>
+              <span className="gal-divider" />
+            </>
+          )}
           <label className="gallery-prefix-check">
             <input
               type="checkbox"
               checked={addPrefix}
               onChange={(e) => setAddPrefix(e.target.checked)}
             />
-            <span>Gắn tiền tố STT</span>
+            <span>{albumRenameMode === 'rule' ? 'Đổi tên theo quy tắc' : 'Gắn tiền tố STT'}</span>
           </label>
-          {addPrefix && (
+          {addPrefix && albumRenameMode === 'prefix' && (
             <select
               value={separator}
               onChange={(e) => setSeparator(e.target.value as PrefixSeparator)}
@@ -734,6 +791,21 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
               <option value="-">01-tenanh.jpg</option>
               <option value=" ">01 tenanh.jpg</option>
             </select>
+          )}
+          {albumRenameMode === 'rule' && previewNames[0] && (
+            <span className="bm-live-code" style={{ fontSize: 11, padding: '1px 7px' }}>
+              {previewNames[0]}
+            </span>
+          )}
+          {onOpenRenameSettings && (
+            <button
+              type="button"
+              className="gal-btn gal-btn-icon gal-btn-ghost"
+              onClick={onOpenRenameSettings}
+              title="Cài đặt quy tắc đặt tên file & Album"
+            >
+              <Settings size={13.5} />
+            </button>
           )}
         </div>
       </div>
@@ -1025,6 +1097,19 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
         >
           <span className="spinner gallery-loading-spinner" />
         </div>
+      )}
+
+      {/* Batch Text / SKU Code Modal */}
+      {showBatchModal && onBatchApply && onBatchDelete && (
+        <BatchTextModal
+          items={items}
+          orderedIds={orderedIds}
+          fonts={fonts}
+          defaultFontFamily={defaultFontFamily}
+          onApply={onBatchApply}
+          onDelete={onBatchDelete}
+          onClose={() => setShowBatchModal(false)}
+        />
       )}
 
       {/* Compact Windows-style bottom status strip */}

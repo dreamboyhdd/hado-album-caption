@@ -5,6 +5,22 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-27
+
+### Tính năng mới
+- **Thêm text / Đánh mã sản phẩm & brand hàng loạt (trong Gallery):**
+  - Thiết lập thành **bộ quy tắc** có sẵn (`Chuẩn dễ tìm`, `Gọn số`, `Brand + Mã`, `Chỉ Brand`) và cho phép **lưu/xoá quy tắc riêng**.
+  - Tuỳ chỉnh bật/tắt & sắp xếp thứ tự 6 thành phần (`Ngày`, `Tháng`, `Năm cuối`, `Album`, `STT`, `Brand`), tự gom ngày gọn (`27126`), chọn dấu ngăn cách, đệm số `0` và đánh STT theo nhóm lọc hoặc theo đúng STT gốc album.
+  - Chọn phạm vi **Tất cả ảnh** / **Chỉ ảnh có edit text** / **Chỉ ảnh chưa có text** + nút **Xoá hàng loạt** an toàn (mặc định chỉ xoá lớp mã `batch-`, giữ nguyên caption sản phẩm).
+  - **Style nhanh tối giản** & **khung xem trước kéo thả trực tiếp trên ảnh gốc** (khớp tỉ lệ thật của ảnh kể cả ảnh đã xoay `90°`/`270°`, cho đặt sát 4 góc `2%–98%`, nhập trực tiếp `X/Y (%)`, tự động lưu vị trí & style ngay lập tức).
+- **Quy tắc đặt tên file & Album trong Cài đặt:**
+  - Dùng chung logic quy tắc (`27126-A1-01.jpg`) để tự động đổi tên toàn bộ album ngay trong **Gallery Sắp xếp ảnh** (nút ⚙️ mở thẳng cài đặt quy tắc).
+  - **Chống trùng mã album:** tự lưu danh sách mã đã dùng, cảnh báo vàng nếu trùng và có nút **✨** tự nhảy sang số Album chưa dùng tiếp theo.
+
+### Cải tiến & Sửa lỗi
+- **Tách biệt hoàn toàn lớp mã hàng loạt (`batch-`) khỏi quy tắc thêm text chính:** khi thêm/kéo/sửa mã hàng loạt sẽ không làm ảnh hưởng `lastUsedStyle`, vị trí kế thừa từ List Text (`↓` / `+`), dấu tích xanh trên List Text, bộ lọc **Đã có chữ** trong Tạo video nhanh hay phím tắt `↑` xoá lớp trên cùng.
+- Nâng `z-index` của `.modal-backdrop` lên `1800` để modal **Cài đặt** luôn hiển thị phía trên Gallery Sắp xếp ảnh.
+
 ## [1.4.2] - 2026-12-27
 
 ### Cải tiến

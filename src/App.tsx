@@ -72,6 +72,17 @@ import { Filmstrip, FilmstripFilter } from './components/Filmstrip';
 import { WorkspaceHub } from './components/WorkspaceHub';
 import { DeleteImageModal, SettingsModal, ShortcutsModal, UnsavedDialog } from './components/Modals';
 import { GallerySorter } from './components/GallerySorter';
+import {
+  BatchTextApplyPayload,
+  BatchTextDeletePayload,
+  buildBatchTextLayer,
+  buildRuleFileName,
+  BUILTIN_BATCH_RULES,
+  generateBatchCode,
+  getAlbumPrefixCode,
+  getTodayDateStr,
+  isBatchLayerId,
+} from './utils/batchCode';
 import { VideoMaker } from './components/VideoMaker';
 import { VideoPhotoSource } from './utils/videoEngine';
 import {
@@ -428,6 +439,7 @@ export default function App() {
       const st = editStates[img.id];
       if (!st) return;
       st.layers.forEach((l) => {
+        if (isBatchLayerId(l.id)) return;
         const t = l.text.trim();
         if (t && !map.has(t)) {
           map.set(t, idx);
@@ -634,7 +646,7 @@ export default function App() {
       const cur = ensureEditState(img.id);
       const nextLayers = cur.layers.map((l) => (l.id === layerId ? { ...l, ...patch } : l));
       const updated = nextLayers.find((l) => l.id === layerId);
-      if (updated && settingsRef.current.rememberStyleForNext) {
+      if (updated && !isBatchLayerId(updated.id) && settingsRef.current.rememberStyleForNext) {
         setLastUsedStyle(extractStyleTemplate(updated));
       }
       if (commit) {
@@ -652,7 +664,7 @@ export default function App() {
       if (!img) return;
       const cur = ensureEditState(img.id);
       const active = cur.layers.find((l) => l.id === selectedLayerId);
-      if (active && settingsRef.current.rememberStyleForNext) {
+      if (active && !isBatchLayerId(active.id) && settingsRef.current.rememberStyleForNext) {
         setLastUsedStyle(extractStyleTemplate(active));
       }
       commitLayersWithHistory(img.id, cur.layers, beforeLayers, label, 'text');
@@ -848,7 +860,7 @@ export default function App() {
         fileName: img.fileName,
         imageUrl: buildAlbumImageUrl(img.filePath, version, false),
         backupUrl: buildAlbumImageUrl(img.filePath, version, Boolean(st?.hasSessionBackup)),
-        hasText: layers.length > 0,
+        hasText: layers.some((l) => !isBatchLayerId(l.id)),
         isDirty: st?.status === 'dirty',
         layers,
         adjustments: st?.adjustments ?? DEFAULT_ADJUSTMENTS,
@@ -887,7 +899,7 @@ export default function App() {
               fileName: img.fileName,
               imageUrl: buildAlbumImageUrl(img.filePath, version, false),
               backupUrl: buildAlbumImageUrl(img.filePath, version, Boolean(st?.hasSessionBackup)),
-              hasText: layers.length > 0,
+              hasText: layers.some((l) => !isBatchLayerId(l.id)),
               isDirty: st?.status === 'dirty',
               layers,
               adjustments: st?.adjustments ?? DEFAULT_ADJUSTMENTS,
@@ -921,6 +933,8 @@ export default function App() {
         fileVersion: version,
         thumbUrl: buildAlbumImageUrl(img.filePath, version, false),
         rotate90: st?.transform.rotate90 ?? 0,
+        hasText: Boolean(st && st.layers.some((l) => !isBatchLayerId(l.id))),
+        hasBatchText: Boolean(st && st.layers.some((l) => isBatchLayerId(l.id))),
       };
     });
   }, [album, editStates]);
@@ -936,10 +950,22 @@ export default function App() {
         .filter((x): x is AlbumImageInfo => Boolean(x));
       if (ordered.length === 0) return;
 
+      const renameMode = settingsRef.current.albumRenameMode ?? 'prefix';
+      const renameRule = settingsRef.current.albumRenameRule ?? BUILTIN_BATCH_RULES[0];
+      const renameDate = settingsRef.current.albumRenameDate || getTodayDateStr();
+
       const desiredNames = addPrefix
         ? ensureUniqueFileNames(
             ordered.map((img, idx) =>
-              buildPrefixedName(img.fileName, idx, ordered.length, separator)
+              renameMode === 'rule'
+                ? buildRuleFileName(
+                    renameRule,
+                    renameDate,
+                    img.ext,
+                    renameRule.startNumber + idx,
+                    renameRule.startNumber + ordered.length - 1
+                  )
+                : buildPrefixedName(img.fileName, idx, ordered.length, separator)
             )
           )
         : ordered.map((img) => img.fileName);
@@ -975,6 +1001,20 @@ export default function App() {
         const changedCount = res.renamed.filter(
           (r) => r.oldFilePath !== r.newFilePath || byId.get(r.id)?.fileName !== r.newFileName
         ).length;
+
+        // Track used album prefix code so future albums can avoid duplicate codes!
+        if (addPrefix && renameMode === 'rule') {
+          const appliedPrefix = getAlbumPrefixCode(renameRule, renameDate);
+          if (appliedPrefix) {
+            setSettings((prev) => {
+              const existing = prev.usedAlbumPrefixes ?? [];
+              if (existing.some((p) => p.toLowerCase() === appliedPrefix.toLowerCase())) {
+                return prev;
+              }
+              return { ...prev, usedAlbumPrefixes: [...existing, appliedPrefix].slice(-200) };
+            });
+          }
+        }
 
         setAlbum((prev) => (prev ? { ...prev, images: nextImages } : prev));
         setEditStates((prev) => {
@@ -1014,8 +1054,12 @@ export default function App() {
       folderName: album?.folderName ?? '',
       items: galleryItems,
       currentId: album?.images[currentIndex]?.id ?? null,
+      fonts: fonts,
+      albumRenameMode: settings.albumRenameMode ?? 'prefix',
+      albumRenameRule: settings.albumRenameRule,
+      albumRenameDate: settings.albumRenameDate ?? '',
     });
-  }, [album, galleryItems, currentIndex]);
+  }, [album, galleryItems, currentIndex, fonts, settings.albumRenameMode, settings.albumRenameRule, settings.albumRenameDate]);
 
   const handleOpenGalleryWindow = useCallback(async () => {
     await window.electronAPI.openGalleryWindow();
@@ -1307,7 +1351,14 @@ export default function App() {
       setCurrentIndex(bounded);
       const nextImg = curAlbum.images[bounded];
       const nextLayers = editStatesRef.current[nextImg.id]?.layers ?? [];
-      setSelectedLayerId(nextLayers.length > 0 ? nextLayers[nextLayers.length - 1].id : null);
+      const regularNext = nextLayers.filter((l) => !isBatchLayerId(l.id));
+      setSelectedLayerId(
+        regularNext.length > 0
+          ? regularNext[regularNext.length - 1].id
+          : nextLayers.length > 0
+            ? nextLayers[nextLayers.length - 1].id
+            : null
+      );
     },
     [saveImageAtIndex]
   );
@@ -1334,6 +1385,112 @@ export default function App() {
     [ensureEditState, commitLayersWithHistory]
   );
 
+  const handleBatchApplyText = useCallback(
+    (payload: BatchTextApplyPayload) => {
+      const curAlbum = albumRef.current;
+      if (!curAlbum) return;
+      const byId = new Map(curAlbum.images.map((i) => [i.id, i]));
+      const ordered = payload.orderedIds
+        .map((id) => byId.get(id))
+        .filter((x): x is AlbumImageInfo => Boolean(x));
+
+      const targets: Array<{ img: AlbumImageInfo; albumIdx: number }> = [];
+      ordered.forEach((img, idx) => {
+        const st = editStatesRef.current[img.id];
+        const hasRegularText = Boolean(st && st.layers.some((l) => !isBatchLayerId(l.id)));
+        if (
+          payload.scope === 'all' ||
+          (payload.scope === 'has-text' && hasRegularText) ||
+          (payload.scope === 'no-text' && !hasRegularText)
+        ) {
+          targets.push({ img, albumIdx: idx });
+        }
+      });
+
+      if (targets.length === 0) {
+        pushToast('info', 'Không có ảnh nào thuộc phạm vi đã chọn.');
+        return;
+      }
+
+      const totalForPad =
+        payload.rule.seqMode === 'album'
+          ? payload.rule.startNumber + ordered.length - 1
+          : payload.rule.startNumber + targets.length - 1;
+
+      targets.forEach(({ img, albumIdx }, i) => {
+        const seqNum =
+          payload.rule.seqMode === 'album'
+            ? payload.rule.startNumber + albumIdx
+            : payload.rule.startNumber + i;
+        const code = generateBatchCode(payload.rule, payload.dateStr, seqNum, totalForPad);
+        if (!code) return;
+
+        const cur = ensureEditState(img.id);
+        const keptLayers = payload.replaceExistingBatch
+          ? cur.layers.filter((l) => !isBatchLayerId(l.id))
+          : cur.layers;
+        const newLayer = buildBatchTextLayer(code, payload.style);
+        commitLayersWithHistory(
+          img.id,
+          [...keptLayers, newLayer],
+          cur.layers,
+          `Đánh mã "${code}"`,
+          'text'
+        );
+      });
+
+      const msg = `Đã thêm mã / brand hàng loạt cho ${targets.length} ảnh.`;
+      pushToast('success', msg);
+      window.electronAPI.sendGallerySync({ type: 'gallery:applied', ok: true, message: msg });
+    },
+    [ensureEditState, commitLayersWithHistory, pushToast]
+  );
+
+  const handleBatchDeleteText = useCallback(
+    (payload: BatchTextDeletePayload) => {
+      const curAlbum = albumRef.current;
+      if (!curAlbum) return;
+      const byId = new Map(curAlbum.images.map((i) => [i.id, i]));
+      const ordered = payload.orderedIds
+        .map((id) => byId.get(id))
+        .filter((x): x is AlbumImageInfo => Boolean(x));
+
+      let affected = 0;
+      for (const img of ordered) {
+        const st = editStatesRef.current[img.id];
+        if (!st || st.layers.length === 0) continue;
+        const hasRegularText = st.layers.some((l) => !isBatchLayerId(l.id));
+        const inScope =
+          payload.scope === 'all' ||
+          (payload.scope === 'has-text' && hasRegularText) ||
+          (payload.scope === 'no-text' && !hasRegularText);
+        if (!inScope) continue;
+
+        const nextLayers = payload.deleteAllLayers
+          ? []
+          : st.layers.filter((l) => !isBatchLayerId(l.id));
+        if (nextLayers.length === st.layers.length) continue;
+
+        commitLayersWithHistory(
+          img.id,
+          nextLayers,
+          st.layers,
+          payload.deleteAllLayers ? 'Xoá toàn bộ chữ' : 'Xoá mã hàng loạt',
+          'text'
+        );
+        affected += 1;
+      }
+
+      const msg =
+        affected > 0
+          ? `Đã xoá chữ hàng loạt trên ${affected} ảnh.`
+          : 'Không tìm thấy lớp mã nào để xoá trong phạm vi đã chọn.';
+      pushToast(affected > 0 ? 'success' : 'info', msg);
+      window.electronAPI.sendGallerySync({ type: 'gallery:applied', ok: true, message: msg });
+    },
+    [commitLayersWithHistory, pushToast]
+  );
+
   useEffect(() => {
     const unsub = window.electronAPI.onGallerySync((msg) => {
       if (!msg || typeof msg !== 'object') return;
@@ -1343,6 +1500,10 @@ export default function App() {
         window.electronAPI.sendGallerySync({
           type: 'gallery:state',
           folderName: curAlbum?.folderName ?? '',
+          fonts: fonts,
+          albumRenameMode: settingsRef.current.albumRenameMode ?? 'prefix',
+          albumRenameRule: settingsRef.current.albumRenameRule,
+          albumRenameDate: settingsRef.current.albumRenameDate ?? '',
           items: curImages.map((img) => {
             const st = editStatesRef.current[img.id];
             const version = st?.fileVersion ?? 1;
@@ -1356,6 +1517,8 @@ export default function App() {
               fileVersion: version,
               thumbUrl: buildAlbumImageUrl(img.filePath, version, false),
               rotate90: st?.transform.rotate90 ?? 0,
+              hasText: Boolean(st && st.layers.some((l) => !isBatchLayerId(l.id))),
+              hasBatchText: Boolean(st && st.layers.some((l) => isBatchLayerId(l.id))),
             };
           }),
           currentId: curImages[currentIndexRef.current]?.id ?? null,
@@ -1370,10 +1533,14 @@ export default function App() {
         }
       } else if (msg.type === 'gallery:rotate-image') {
         handleRotateImageById(msg.imageId, msg.delta);
+      } else if (msg.type === 'gallery:batch-apply') {
+        handleBatchApplyText(msg.payload as BatchTextApplyPayload);
+      } else if (msg.type === 'gallery:batch-delete') {
+        handleBatchDeleteText(msg.payload as BatchTextDeletePayload);
       }
     });
     return unsub;
-  }, [handleApplyGalleryOrder, handleRotateImageById, navigateToIndex]);
+  }, [handleApplyGalleryOrder, handleRotateImageById, handleBatchApplyText, handleBatchDeleteText, navigateToIndex, fonts]);
 
   const handlePrev = useCallback(() => {
     navigateToIndex(currentIndexRef.current - 1);
@@ -1472,9 +1639,9 @@ export default function App() {
         ? lastUsedStyle
         : defaultStyle;
 
-    // Slight offset if this photo already has a layer at the exact same spot
+    // Slight offset if this photo already has a main text layer at the exact same spot (ignore batch SKU/brand layers)
     const hasOverlap = cur.layers.some(
-      (l) => Math.abs(l.x - tpl.x) < 0.02 && Math.abs(l.y - tpl.y) < 0.02
+      (l) => !isBatchLayerId(l.id) && Math.abs(l.x - tpl.x) < 0.02 && Math.abs(l.y - tpl.y) < 0.02
     );
     const newLayer = createTextLayerFromTemplate(
       tpl,
@@ -1514,12 +1681,14 @@ export default function App() {
       }
       const cur = ensureEditState(img.id);
 
-      // When clicking "+", match the exact position (and style) used on the nearest preceding photo!
+      // When clicking "+", match the exact position (and style) of the nearest preceding MAIN text layer (ignore batch SKU/brand layers!)
       let prevLayer: TextLayer | null = null;
       if (!pos) {
         for (let i = curIdx - 1; i >= 0; i--) {
-          const prevLayers = editStatesRef.current[curAlbum.images[i].id]?.layers;
-          if (prevLayers && prevLayers.length > 0) {
+          const prevLayers = (editStatesRef.current[curAlbum.images[i].id]?.layers ?? []).filter(
+            (l) => !isBatchLayerId(l.id)
+          );
+          if (prevLayers.length > 0) {
             prevLayer = prevLayers[prevLayers.length - 1];
             break;
           }
@@ -1537,7 +1706,7 @@ export default function App() {
       const hasOverlap =
         !pos &&
         cur.layers.some(
-          (l) => Math.abs(l.x - targetX) < 0.02 && Math.abs(l.y - targetY) < 0.02
+          (l) => !isBatchLayerId(l.id) && Math.abs(l.x - targetX) < 0.02 && Math.abs(l.y - targetY) < 0.02
         );
 
       const newLayer = createTextLayerFromTemplate(
@@ -1612,7 +1781,12 @@ export default function App() {
       setIsInlineEditing(false);
       setSelectedLayerId((prevSel) => {
         if (prevSel !== layerId) return prevSel;
-        return nextLayers.length > 0 ? nextLayers[nextLayers.length - 1].id : null;
+        const regularNext = nextLayers.filter((l) => !isBatchLayerId(l.id));
+        return regularNext.length > 0
+          ? regularNext[regularNext.length - 1].id
+          : nextLayers.length > 0
+            ? nextLayers[nextLayers.length - 1].id
+            : null;
       });
     },
     [ensureEditState, commitLayersWithHistory]
@@ -2295,10 +2469,15 @@ export default function App() {
         } else if (e.key === 'ArrowRight') {
           handleNext();
         } else if (e.key === 'ArrowUp') {
-          // Delete selected layer (or top-most layer if none selected)
+          // Delete selected layer (or top-most MAIN text layer if none selected — never accidentally delete batch SKU/brand layers)
+          const regularLayers = currentLayers.filter((l) => !isBatchLayerId(l.id));
           const targetId =
             selectedLayerId ??
-            (currentLayers.length > 0 ? currentLayers[currentLayers.length - 1].id : null);
+            (regularLayers.length > 0
+              ? regularLayers[regularLayers.length - 1].id
+              : currentLayers.length > 0
+                ? currentLayers[currentLayers.length - 1].id
+                : null);
           if (targetId) handleDeleteLayer(targetId);
         } else if (e.key === 'ArrowDown') {
           // Insert next unchecked caption line from List Text
@@ -2846,6 +3025,11 @@ export default function App() {
           mode="inline"
           folderName={album.folderName}
           items={galleryItems}
+          fonts={fonts}
+          defaultFontFamily={defaultStyle.fontFamily}
+          albumRenameMode={settings.albumRenameMode ?? 'prefix'}
+          albumRenameRule={settings.albumRenameRule}
+          albumRenameDate={settings.albumRenameDate ?? ''}
           currentId={currentImage?.id ?? null}
           isApplying={isApplyingOrder}
           onApply={handleApplyGalleryOrder}
@@ -2855,6 +3039,9 @@ export default function App() {
             setShowGallery(false);
           }}
           onRotateImage={handleRotateImageById}
+          onBatchApply={handleBatchApplyText}
+          onBatchDelete={handleBatchDeleteText}
+          onOpenRenameSettings={() => setShowSettings(true)}
           onPopOut={handleOpenGalleryWindow}
           onClose={() => setShowGallery(false)}
         />

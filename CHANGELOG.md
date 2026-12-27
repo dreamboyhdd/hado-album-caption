@@ -5,6 +5,11 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-27
+
+### Cải tiến
+- **Tự động cập nhật ngầm (Silent Auto-Update):** chuyển sang `quitAndInstall(true, true)` kèm `autoRunAppAfterInstall = true`. Từ bản này trở đi, khi bấm **“Cập nhật • Khởi động lại”**, phần mềm sẽ tự đóng, cập nhật ngầm trong vài giây **không cần bấm qua trình cài đặt** rồi tự mở lại ngay bản mới.
+
 ## [1.4.1] - 2026-12-27
 
 ### Cải tiến & Sửa lỗi

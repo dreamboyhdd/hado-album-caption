@@ -232,6 +232,7 @@ export type VideoSyncMessage =
   | { type: 'video:request-state' }
   | {
       type: 'video:state';
+      workspaceKey: string;
       folderName: string;
       photos: VideoPhotoSyncSnapshot[];
     };

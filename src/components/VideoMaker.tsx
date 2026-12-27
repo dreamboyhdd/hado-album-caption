@@ -24,6 +24,13 @@ import {
 import { DEFAULT_ADJUSTMENTS } from '../utils/colorPresets';
 import { DEFAULT_TRANSFORM } from '../utils/imageTransform';
 import {
+  clearVideoAudioBlob,
+  loadVideoAudioBlob,
+  loadVideoSession,
+  saveVideoAudioBlob,
+  saveVideoSession,
+} from '../utils/videoSessionStore';
+import {
   AudioTrackClip,
   bakePhotoSourceCanvas,
   exportVideoWebM,
@@ -44,6 +51,7 @@ import {
 
 interface VideoMakerProps {
   mode?: 'inline' | 'standalone';
+  workspaceKey: string;
   folderName: string;
   photos: VideoPhotoSource[];
   onPopOut?: () => void;
@@ -94,25 +102,45 @@ type VmContextMenu =
 
 export const VideoMaker: React.FC<VideoMakerProps> = ({
   mode = 'inline',
+  workspaceKey,
   folderName,
   photos,
   onPopOut,
   onClose,
 }) => {
-  const [binTab, setBinTab] = useState<BinTab>('photos');
-  const [mediaFilter, setMediaFilter] = useState<MediaFilter>(() =>
-    photos.some((p) => p.hasText) ? 'has-text' : 'all'
+  const initialSessionRef = useRef(loadVideoSession(workspaceKey));
+  const initS = initialSessionRef.current;
+
+  const [binTab, setBinTab] = useState<BinTab>(initS?.binTab ?? 'photos');
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>(
+    initS?.mediaFilter ?? (photos.some((p) => p.hasText) ? 'has-text' : 'all')
   );
-  const [aspect, setAspect] = useState<VideoAspectRatio>('9:16');
-  const [fitMode, setFitMode] = useState<VideoFitMode>('blur-fit');
-  const [transition, setTransition] = useState<VideoTransition>('fade');
-  const [pxPerSec, setPxPerSec] = useState<number>(88);
+  const [aspect, setAspect] = useState<VideoAspectRatio>(initS?.aspect ?? '9:16');
+  const [fitMode, setFitMode] = useState<VideoFitMode>(initS?.fitMode ?? 'blur-fit');
+  const [transition, setTransition] = useState<VideoTransition>(initS?.transition ?? 'fade');
+  const [pxPerSec, setPxPerSec] = useState<number>(initS?.pxPerSec ?? 88);
   const [layout, setLayout] = useState<VmLayout>(loadVmLayout);
   const [resizingHandle, setResizingHandle] = useState<'left' | 'right' | 'bottom' | null>(null);
   const [ctxMenu, setCtxMenu] = useState<VmContextMenu | null>(null);
 
-  // Initialize timeline automatically with text-added photos (or first 10 photos if none have text)
+  // Restore saved clips for this workspace (match by photoId first, then fileName fallback)
   const [clips, setClips] = useState<VideoClip[]>(() => {
+    if (initS && initS.clips.length > 0) {
+      const byId = new Map(photos.map((p) => [p.id, p]));
+      const byName = new Map(photos.map((p) => [p.fileName.toLowerCase(), p]));
+      const restored: VideoClip[] = [];
+      for (const c of initS.clips) {
+        const match = byId.get(c.photoId) ?? byName.get((c.fileName || '').toLowerCase());
+        if (match) {
+          restored.push({
+            clipId: c.clipId,
+            photoId: match.id,
+            duration: Math.max(MIN_CLIP_DURATION, Math.min(MAX_CLIP_DURATION, c.duration || DEFAULT_CLIP_DURATION)),
+          });
+        }
+      }
+      if (restored.length > 0) return restored;
+    }
     const withText = photos.filter((p) => p.hasText);
     const seed = withText.length > 0 ? withText : photos.slice(0, 10);
     return seed.map((p, idx) => ({
@@ -135,10 +163,12 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
   const sbTrackRef = useRef<HTMLDivElement>(null);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [selectedAudio, setSelectedAudio] = useState<boolean>(false);
-  const [globalClipDur, setGlobalClipDur] = useState<number>(DEFAULT_CLIP_DURATION);
-  const [currentTime, setCurrentTime] = useState<number>(0);
+  const [globalClipDur, setGlobalClipDur] = useState<number>(
+    initS?.globalClipDur ?? DEFAULT_CLIP_DURATION
+  );
+  const [currentTime, setCurrentTime] = useState<number>(initS?.currentTime ?? 0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [isMuted, setIsMuted] = useState<boolean>(initS?.isMuted ?? false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -146,11 +176,15 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
   const [showExportDialog, setShowExportDialog] = useState<boolean>(false);
   const [exportFormat, setExportFormat] = useState<VideoExportFormat>(() => {
     const avail = getAvailableExportFormats();
+    if (initS?.exportFormat && avail.some((f) => f.id === initS.exportFormat && f.supported)) {
+      return initS.exportFormat;
+    }
     return avail.find((f) => f.id === 'mp4' && f.supported)?.id ?? avail.find((f) => f.supported)?.id ?? 'webm-vp9';
   });
-  const [exportQuality, setExportQuality] = useState<VideoExportQuality>('1080p');
-  const [exportFps, setExportFps] = useState<30 | 60>(30);
+  const [exportQuality, setExportQuality] = useState<VideoExportQuality>(initS?.exportQuality ?? '1080p');
+  const [exportFps, setExportFps] = useState<30 | 60>(initS?.exportFps ?? 30);
   const [exportFileName, setExportFileName] = useState<string>(() => {
+    if (initS?.exportFileName) return initS.exportFileName;
     const safe = (folderName || 'album').replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase();
     return `hado-video-${safe}`;
   });
@@ -278,6 +312,128 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     };
   }, [stopPlayback]);
 
+  const buildSessionSnapshot = useCallback(() => {
+    return {
+      clips: clips
+        .map((c) => {
+          const p = photoById.get(c.photoId);
+          return {
+            clipId: c.clipId,
+            photoId: c.photoId,
+            fileName: p?.fileName ?? '',
+            duration: c.duration,
+          };
+        }),
+      aspect,
+      fitMode,
+      transition,
+      mediaFilter,
+      binTab,
+      pxPerSec,
+      globalClipDur,
+      currentTime,
+      isMuted,
+      exportFormat,
+      exportQuality,
+      exportFps,
+      exportFileName,
+      audio: audioClip
+        ? {
+            name: audioClip.name,
+            startTime: audioClip.startTime,
+            trimStart: audioClip.trimStart,
+            duration: audioClip.duration,
+            volume: audioClip.volume,
+            fadeIn: audioClip.fadeIn,
+            fadeOut: audioClip.fadeOut,
+          }
+        : null,
+      updatedAtMs: Date.now(),
+    };
+  }, [
+    clips,
+    photoById,
+    aspect,
+    fitMode,
+    transition,
+    mediaFilter,
+    binTab,
+    pxPerSec,
+    globalClipDur,
+    currentTime,
+    isMuted,
+    exportFormat,
+    exportQuality,
+    exportFps,
+    exportFileName,
+    audioClip,
+  ]);
+
+  const flushSessionRef = useRef<() => void>(() => {});
+  flushSessionRef.current = () => {
+    if (!workspaceKey) return;
+    saveVideoSession(workspaceKey, buildSessionSnapshot());
+  };
+
+  // Auto-save Video Maker session per album workspace (debounced) + flush on unmount / beforeunload
+  useEffect(() => {
+    if (!workspaceKey) return;
+    const t = window.setTimeout(() => {
+      flushSessionRef.current();
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [workspaceKey, buildSessionSnapshot]);
+
+  useEffect(() => {
+    const onUnload = () => flushSessionRef.current();
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      flushSessionRef.current();
+    };
+  }, []);
+
+  // Restore saved audio track from IndexedDB for this album workspace
+  useEffect(() => {
+    let cancelled = false;
+    const savedAudioMeta = initialSessionRef.current?.audio ?? null;
+    if (!workspaceKey || !savedAudioMeta) return;
+    (async () => {
+      const saved = await loadVideoAudioBlob(workspaceKey);
+      if (cancelled || !saved) return;
+      try {
+        const ab = await saved.blob.arrayBuffer();
+        const actx = new AudioContext();
+        const buffer = await actx.decodeAudioData(ab.slice(0));
+        await actx.close();
+        if (cancelled) return;
+        const peaks = extractWaveformPeaks(buffer, 260);
+        setAudioClip({
+          name: savedAudioMeta.name || saved.name,
+          buffer,
+          peaks,
+          startTime: Math.max(0, savedAudioMeta.startTime),
+          trimStart: Math.max(0, Math.min(buffer.duration - 0.5, savedAudioMeta.trimStart)),
+          duration: Math.max(0.5, Math.min(buffer.duration, savedAudioMeta.duration)),
+          volume: savedAudioMeta.volume,
+          fadeIn: savedAudioMeta.fadeIn,
+          fadeOut: savedAudioMeta.fadeOut,
+        });
+      } catch {
+        // ignore corrupted cached audio
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceKey]);
+
+  const handleCloseWithSave = useCallback(() => {
+    stopPlayback();
+    flushSessionRef.current();
+    onClose();
+  }, [stopPlayback, onClose]);
+
   useEffect(() => {
     try {
       localStorage.setItem(VM_LAYOUT_KEY, JSON.stringify(layout));
@@ -359,8 +515,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       if (e.key === 'Escape' && !isExporting && !ctxMenu) {
         e.preventDefault();
         e.stopPropagation();
-        stopPlayback();
-        onClose();
+        handleCloseWithSave();
       } else if (e.code === 'Space' && !isExporting) {
         e.preventDefault();
         e.stopPropagation();
@@ -377,6 +532,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
           stopPlayback();
           setAudioClip(null);
           setSelectedAudio(false);
+          void clearVideoAudioBlob(workspaceKey);
         }
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && clips.length > 0 && !isExporting) {
         e.preventDefault();
@@ -395,7 +551,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [isExporting, ctxMenu, onClose, stopPlayback, selectedClipId, selectedAudio, audioClip, clips]);
+  }, [isExporting, ctxMenu, handleCloseWithSave, stopPlayback, selectedClipId, selectedAudio, audioClip, clips, workspaceKey]);
 
   // Drive playback loop + synced Web Audio playback
   useEffect(() => {
@@ -588,6 +744,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
       });
       setSelectedAudio(true);
       setSelectedClipId(null);
+      void saveVideoAudioBlob(workspaceKey, file.name, file);
     } catch {
       setAudioError('Không đọc được file âm thanh này. Hãy thử MP3, WAV, M4A hoặc OGG.');
     }
@@ -878,10 +1035,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
               <button
                 type="button"
                 className="gal-btn gal-btn-ghost"
-                onClick={() => {
-                  stopPlayback();
-                  onClose();
-                }}
+                onClick={handleCloseWithSave}
                 disabled={isExporting}
               >
                 <ArrowLeft size={14} />
@@ -905,6 +1059,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
               className="gal-btn gal-btn-subtle"
               onClick={() => {
                 stopPlayback();
+                flushSessionRef.current();
                 onPopOut();
               }}
               disabled={isExporting}
@@ -955,10 +1110,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
             <button
               type="button"
               className="gal-btn gal-btn-icon gal-btn-ghost"
-              onClick={() => {
-                stopPlayback();
-                onClose();
-              }}
+              onClick={handleCloseWithSave}
               disabled={isExporting}
               title="Đóng cửa sổ"
             >
@@ -1133,6 +1285,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                         stopPlayback();
                         setAudioClip(null);
                         setSelectedAudio(false);
+                        void clearVideoAudioBlob(workspaceKey);
                       }}
                       title="Xoá âm thanh"
                     >
@@ -1918,6 +2071,7 @@ export const VideoMaker: React.FC<VideoMakerProps> = ({
                     stopPlayback();
                     setAudioClip(null);
                     setSelectedAudio(false);
+                    void clearVideoAudioBlob(workspaceKey);
                   }}
                 >
                   <Trash2 size={13} />

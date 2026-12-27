@@ -862,10 +862,11 @@ export default function App() {
   useEffect(() => {
     window.electronAPI.sendVideoSync({
       type: 'video:state',
+      workspaceKey: album?.folderPath ?? '',
       folderName: album?.folderName ?? '',
       photos: videoPhotoSources,
     });
-  }, [album?.folderName, videoPhotoSources]);
+  }, [album?.folderPath, album?.folderName, videoPhotoSources]);
 
   useEffect(() => {
     const unsub = window.electronAPI.onVideoSync((msg) => {
@@ -875,6 +876,7 @@ export default function App() {
         const curImages = curAlbum?.images ?? [];
         window.electronAPI.sendVideoSync({
           type: 'video:state',
+          workspaceKey: curAlbum?.folderPath ?? '',
           folderName: curAlbum?.folderName ?? '',
           photos: curImages.map((img) => {
             const st = editStatesRef.current[img.id];
@@ -2832,6 +2834,7 @@ export default function App() {
       {showVideoMaker && album && (
         <VideoMaker
           mode="inline"
+          workspaceKey={album.folderPath}
           folderName={album.folderName}
           photos={videoPhotoSources}
           onPopOut={handleOpenVideoWindow}

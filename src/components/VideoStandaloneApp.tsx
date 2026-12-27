@@ -3,6 +3,7 @@ import { VideoPhotoSource } from '../utils/videoEngine';
 import { VideoMaker } from './VideoMaker';
 
 export const VideoStandaloneApp: React.FC = () => {
+  const [workspaceKey, setWorkspaceKey] = useState<string>('');
   const [folderName, setFolderName] = useState<string>('');
   const [photos, setPhotos] = useState<VideoPhotoSource[]>([]);
   const [loaded, setLoaded] = useState<boolean>(false);
@@ -12,6 +13,7 @@ export const VideoStandaloneApp: React.FC = () => {
     const unsub = window.electronAPI.onVideoSync((msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'video:state') {
+        setWorkspaceKey(msg.workspaceKey);
         setFolderName(msg.folderName);
         setPhotos(msg.photos);
         setLoaded(true);
@@ -37,6 +39,7 @@ export const VideoStandaloneApp: React.FC = () => {
   return (
     <VideoMaker
       mode="standalone"
+      workspaceKey={workspaceKey || folderName}
       folderName={folderName}
       photos={photos}
       onClose={() => window.close()}

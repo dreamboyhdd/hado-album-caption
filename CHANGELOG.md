@@ -5,6 +5,11 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-27
+
+### Cải tiến & Sửa lỗi
+- **Lưu tiến trình Tạo video nhanh theo từng album workspace:** bấm `Esc`, `Quay lại`, mở `Cửa sổ riêng`, đổi album hoặc tải lại app đều tự động khôi phục nguyên thứ tự & thời lượng từng clip, tỉ lệ khung hình, kiểu khớp ảnh, hiệu ứng chuyển cảnh, zoom timeline, playhead, tuỳ chọn xuất video và cả file âm thanh (lưu qua `IndexedDB`, không lo giới hạn 5MB của `localStorage`).
+
 ## [1.4.0] - 2026-12-27
 
 ### Tính năng mới

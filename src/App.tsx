@@ -2723,19 +2723,67 @@ export default function App() {
         currentImage
       ) {
         e.preventDefault();
-        if (selectedLayerId && e.shiftKey) {
-          // Shift + Arrow nudges selected text layer precisely
-          const layer = currentLayers.find((l) => l.id === selectedLayerId);
-          if (!layer) return;
+        if (e.shiftKey) {
+          // Shift + Arrow ALWAYS nudges the selected (or top-most) MAIN text layer cleanly.
+          // NEVER fall through to delete / switch photo / insert line!
+          const regularIds = currentLayers
+            .filter((l) => !isBatchLayerId(l.id))
+            .map((l) => l.id);
+          const targetId =
+            (selectedLayerId && !isBatchLayerId(selectedLayerId) ? selectedLayerId : null) ??
+            (regularIds.length > 0 ? regularIds[regularIds.length - 1] : null);
+          if (!targetId) return;
+
           const step = 0.008;
           const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
           const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-          handleUpdateLayer(
-            selectedLayerId,
-            { x: clamp(layer.x + dx, 0.02, 0.98), y: clamp(layer.y + dy, 0.02, 0.98) },
-            true
-          );
-        } else if (e.key === 'ArrowLeft') {
+          const imgId = currentImage.id;
+
+          setEditStates((prev) => {
+            const cur = prev[imgId];
+            if (!cur) return prev;
+            const nextLayers = cur.layers.map((l) => {
+              if (l.id !== targetId) return l;
+              return {
+                ...l,
+                x: clamp(l.x + dx, 0.02, 0.98),
+                y: clamp(l.y + dy, 0.02, 0.98),
+              };
+            });
+            const clonedNext = cloneLayers(nextLayers);
+            const trimmed = cur.history.slice(0, cur.historyIndex + 1);
+            const top = trimmed[trimmed.length - 1];
+            // Coalesce consecutive Shift+Arrow nudges into one clean Undo step
+            if (top && top.label === 'Di chuyển chữ' && top.kind === 'text') {
+              trimmed[trimmed.length - 1] = {
+                ...top,
+                layers: clonedNext,
+                timestampMs: Date.now(),
+              };
+            } else {
+              trimmed.push(
+                makeHistoryEntry('Di chuyển chữ', 'text', clonedNext, cur.adjustments, cur.transform)
+              );
+            }
+            const capped =
+              trimmed.length > MAX_HISTORY
+                ? [trimmed[0], ...trimmed.slice(trimmed.length - (MAX_HISTORY - 1))]
+                : trimmed;
+            return {
+              ...prev,
+              [imgId]: {
+                ...cur,
+                layers: clonedNext,
+                history: capped,
+                historyIndex: capped.length - 1,
+                status: 'dirty',
+              },
+            };
+          });
+          setSelectedLayerId(targetId);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
           handlePrev();
         } else if (e.key === 'ArrowRight') {
           handleNext();

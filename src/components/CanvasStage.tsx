@@ -1476,22 +1476,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 const syncCaret = (el: HTMLTextAreaElement | null) => {
                   const mirror = caretMirrorRef.current;
                   if (!el || !mirror) return;
-                  const idx = el.selectionEnd ?? el.value.length;
+                  const idx = Math.max(0, Math.min(el.value.length, el.selectionEnd ?? el.value.length));
                   const before = el.value.slice(0, idx);
+                  const after = el.value.slice(idx);
+
+                  // Keep mirror font/padding/line-wrap 100% synced and ALWAYS include BOTH before AND after
+                  // so text-align: center / right computes the EXACT horizontal position!
                   mirror.textContent = '';
                   const spanBefore = document.createElement('span');
                   spanBefore.textContent = before;
                   const marker = document.createElement('span');
                   marker.textContent = '\u200b';
+                  const spanAfter = document.createElement('span');
+                  spanAfter.textContent = after.endsWith('\n') || after.length === 0 ? `${after}\u200b` : after;
+
                   mirror.appendChild(spanBefore);
                   mirror.appendChild(marker);
-                  const mRect = mirror.getBoundingClientRect();
-                  const kRect = marker.getBoundingClientRect();
-                  setCaretPos({
-                    left: kRect.left - mRect.left,
-                    top: kRect.top - mRect.top,
-                    height: Math.max(12, Math.min(edFontSize * 1.25, kRect.height || edFontSize * 1.1)),
-                  });
+                  mirror.appendChild(spanAfter);
+
+                  // Use untransformed layout offsets (immune to CSS rotate() & zoom!)
+                  const borderOffset = 1.5;
+                  const left = marker.offsetLeft + borderOffset - el.scrollLeft;
+                  const top = marker.offsetTop + borderOffset - el.scrollTop;
+                  const h = Math.max(
+                    12,
+                    Math.min(edFontSize * 1.28, marker.offsetHeight || edFontSize * 1.1)
+                  );
+                  setCaretPos({ left, top, height: h });
                 };
 
                 return (
@@ -1531,8 +1542,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                         requestAnimationFrame(() => syncCaret(inlineRef.current));
                       }}
                       onSelect={() => syncCaret(inlineRef.current)}
+                      onScroll={() => syncCaret(inlineRef.current)}
+                      onMouseUp={() => requestAnimationFrame(() => syncCaret(inlineRef.current))}
                       onKeyUp={() => syncCaret(inlineRef.current)}
-                      onClick={() => syncCaret(inlineRef.current)}
+                      onClick={() => requestAnimationFrame(() => syncCaret(inlineRef.current))}
                       onFocus={() => requestAnimationFrame(() => syncCaret(inlineRef.current))}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') {
@@ -1562,6 +1575,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                         letterSpacing: edLetterSpacing,
                         textAlign: selectedLayer.align,
                         whiteSpace: selectedLayer.maxWidthRatio ? 'pre-wrap' : 'pre',
+                        overflowWrap: selectedLayer.maxWidthRatio ? 'break-word' : 'normal',
                       }}
                     />
                     {caretPos && (

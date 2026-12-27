@@ -52,6 +52,8 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 let mainWindow: BrowserWindow | null = null;
+let galleryWindow: BrowserWindow | null = null;
+let videoWindow: BrowserWindow | null = null;
 let currentAlbumDir: string | null = null;
 let allowClose = false;
 let isManualUpdateCheck = false;
@@ -597,7 +599,20 @@ function createWindow() {
   });
 
   mainWindow.removeMenu();
+  mainWindow.setMenu(null);
+  mainWindow.setMenuBarVisibility(false);
   mainWindow.setAspectRatio(16 / 9);
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (
+      input.type === 'keyDown' &&
+      (input.key === 'Alt' || input.key === 'AltGraph') &&
+      !input.control &&
+      !input.meta &&
+      !input.shift
+    ) {
+      event.preventDefault();
+    }
+  });
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
@@ -611,6 +626,14 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
+    if (galleryWindow && !galleryWindow.isDestroyed()) {
+      galleryWindow.close();
+    }
+    if (videoWindow && !videoWindow.isDestroyed()) {
+      videoWindow.close();
+    }
+    galleryWindow = null;
+    videoWindow = null;
     mainWindow = null;
   });
 
@@ -699,6 +722,59 @@ function registerIpcHandlers() {
     } catch {
       return null;
     }
+  });
+
+  ipcMain.handle('album:add-images', async (_e, filePaths: string[]) => {
+    if (!currentAlbumDir || !Array.isArray(filePaths) || filePaths.length === 0) return [];
+    const added: Array<{
+      id: string;
+      filePath: string;
+      fileName: string;
+      ext: string;
+      sizeBytes: number;
+      modifiedMs: number;
+    }> = [];
+
+    for (const rawPath of filePaths) {
+      try {
+        const src = path.resolve(rawPath);
+        if (!fs.existsSync(src)) continue;
+        const srcStat = await fsp.stat(src);
+        if (!srcStat.isFile()) continue;
+        const ext = path.extname(src).toLowerCase();
+        if (!SUPPORTED_EXTENSIONS.has(ext)) continue;
+
+        const baseName = path.basename(src, ext);
+        let candidateName = path.basename(src);
+        let destPath = path.join(currentAlbumDir, candidateName);
+
+        // Avoid copying over an already-loaded file in the same album
+        if (isInsideDir(src, currentAlbumDir)) {
+          continue;
+        }
+
+        let counter = 1;
+        while (fs.existsSync(destPath)) {
+          candidateName = `${baseName} (${counter})${ext}`;
+          destPath = path.join(currentAlbumDir, candidateName);
+          counter += 1;
+        }
+
+        await fsp.copyFile(src, destPath);
+        const destStat = await fsp.stat(destPath);
+        added.push({
+          id: `${normalizeKey(destPath)}:${destStat.size}:${destStat.mtimeMs}`,
+          filePath: destPath,
+          fileName: candidateName,
+          ext,
+          sizeBytes: destStat.size,
+          modifiedMs: destStat.mtimeMs,
+        });
+      } catch {
+        // skip unreadable files
+      }
+    }
+    return added;
   });
 
   ipcMain.handle('album:get-initial-folder', async () => {
@@ -871,6 +947,400 @@ function registerIpcHandlers() {
       }
     }
   );
+
+  ipcMain.handle('dialog:choose-export-folder', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn thư mục lưu Album (Save As)',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const folderPath = path.resolve(res.filePaths[0]);
+    return {
+      folderPath,
+      folderName: path.basename(folderPath) || folderPath,
+    };
+  });
+
+  ipcMain.handle(
+    'image:save-copy',
+    async (
+      _e,
+      req: {
+        targetDir: string;
+        fileName: string;
+        sourceFilePath: string;
+        mimeType?: string;
+        data?: Uint8Array;
+        layers?: unknown[];
+        adjustments?: unknown;
+        transform?: unknown;
+        keepEditableBackup?: boolean;
+      }
+    ) => {
+      try {
+        const targetDir = path.resolve(req.targetDir);
+        const safeFileName = path.basename(req.fileName);
+        if (!safeFileName) {
+          return { ok: false, error: 'Tên file không hợp lệ.' };
+        }
+        const ext = path.extname(safeFileName).toLowerCase();
+        if (!SUPPORTED_EXTENSIONS.has(ext)) {
+          return { ok: false, error: `Định dạng ${ext} không được hỗ trợ.` };
+        }
+        await fsp.mkdir(targetDir, { recursive: true });
+        const destPath = path.join(targetDir, safeFileName);
+        const srcResolved = path.resolve(req.sourceFilePath);
+
+        if (!req.data) {
+          // Untouched photo: copy byte-for-byte losslessly
+          if (srcResolved.toLowerCase() !== destPath.toLowerCase()) {
+            await fsp.copyFile(srcResolved, destPath);
+          }
+          const st = await fsp.stat(destPath);
+          return { ok: true, modifiedMs: st.mtimeMs, sizeBytes: st.size };
+        }
+
+        const embedEditable = req.keepEditableBackup !== false;
+        const flatBuffer = Buffer.from(req.data.buffer, req.data.byteOffset, req.data.byteLength);
+        const mimeType = req.mimeType || MIME_BY_EXT[ext] || 'image/jpeg';
+
+        let cleanOriginal: Buffer | null = null;
+        if (embedEditable && fs.existsSync(srcResolved)) {
+          const existingBuf = await fsp.readFile(srcResolved);
+          const parsed = parseEmbeddedFooterFromBuffer(existingBuf);
+          if (parsed.hasEmbedded) {
+            cleanOriginal = parsed.originalBytes;
+          } else {
+            const legacyBackup = sessionBackups.get(normalizeKey(srcResolved));
+            if (legacyBackup && fs.existsSync(legacyBackup)) {
+              cleanOriginal = await fsp.readFile(legacyBackup);
+            } else {
+              cleanOriginal = existingBuf;
+            }
+          }
+        }
+
+        const hasAnyEdit =
+          (Array.isArray(req.layers) && req.layers.length > 0) ||
+          Boolean(req.adjustments) ||
+          Boolean(req.transform);
+        const finalBuffer =
+          embedEditable && cleanOriginal && hasAnyEdit
+            ? packEmbeddedBuffer(
+                flatBuffer,
+                cleanOriginal,
+                mimeType,
+                Array.isArray(req.layers) ? req.layers : [],
+                req.adjustments,
+                req.transform
+              )
+            : flatBuffer;
+
+        const tmpName = `.acs-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${ext}`;
+        const tmpPath = path.join(targetDir, tmpName);
+        await fsp.writeFile(tmpPath, finalBuffer);
+        try {
+          await fsp.rename(tmpPath, destPath);
+        } catch {
+          try {
+            await fsp.copyFile(tmpPath, destPath);
+            await fsp.unlink(tmpPath);
+          } catch (fallbackErr) {
+            await fsp.unlink(tmpPath).catch(() => {});
+            throw fallbackErr;
+          }
+        }
+
+        const fstat = await fsp.stat(destPath);
+        return {
+          ok: true,
+          modifiedMs: fstat.mtimeMs,
+          sizeBytes: fstat.size,
+          hasSessionBackup: embedEditable && hasAnyEdit,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'album:reorder-images',
+    async (
+      _e,
+      items: Array<{ id: string; filePath: string; newFileName: string }>
+    ) => {
+      try {
+        if (!currentAlbumDir || !Array.isArray(items) || items.length === 0) {
+          return { ok: false, renamed: [], error: 'Chưa mở album để sắp xếp.' };
+        }
+
+        const plan: Array<{
+          id: string;
+          oldPath: string;
+          tmpPath: string;
+          newPath: string;
+          newFileName: string;
+          changed: boolean;
+        }> = [];
+
+        const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const oldPath = path.resolve(item.filePath);
+          if (!isInsideDir(oldPath, currentAlbumDir)) {
+            return { ok: false, renamed: [], error: 'Phát hiện đường dẫn ảnh ngoài album.' };
+          }
+          const safeNewName = path.basename(item.newFileName);
+          if (!safeNewName) {
+            return { ok: false, renamed: [], error: 'Tên file mới không hợp lệ.' };
+          }
+          const newPath = path.join(currentAlbumDir, safeNewName);
+          const changed = oldPath.toLowerCase() !== newPath.toLowerCase() || path.basename(oldPath) !== safeNewName;
+          const ext = path.extname(oldPath);
+          const tmpPath = path.join(currentAlbumDir, `.acs-ren-${stamp}-${i}${ext}`);
+          plan.push({ id: item.id, oldPath, tmpPath, newPath, newFileName: safeNewName, changed });
+        }
+
+        // Phase 1: move all changing files to unique temp names to avoid collisions on swaps
+        const movedToTmp: typeof plan = [];
+        try {
+          for (const p of plan) {
+            if (!p.changed) continue;
+            if (!fs.existsSync(p.oldPath)) continue;
+            await fsp.rename(p.oldPath, p.tmpPath);
+            movedToTmp.push(p);
+          }
+          // Phase 2: move from temp names to final prefixed names
+          for (const p of movedToTmp) {
+            await fsp.rename(p.tmpPath, p.newPath);
+          }
+        } catch (renErr) {
+          // Best-effort rollback of temp renames
+          for (const p of movedToTmp) {
+            if (fs.existsSync(p.tmpPath) && !fs.existsSync(p.oldPath)) {
+              await fsp.rename(p.tmpPath, p.oldPath).catch(() => {});
+            }
+          }
+          throw renErr;
+        }
+
+        // Update legacy AppData backup map + project items if filenames changed
+        const project = await readPersistedProject(currentAlbumDir);
+        let projectDirty = false;
+        const renamed: Array<{
+          id: string;
+          oldFilePath: string;
+          newFilePath: string;
+          newFileName: string;
+        }> = [];
+        for (const p of plan) {
+          if (p.changed) {
+            const oldKey = normalizeKey(p.oldPath);
+            const newKey = normalizeKey(p.newPath);
+            if (sessionBackups.has(oldKey)) {
+              const bp = sessionBackups.get(oldKey)!;
+              sessionBackups.delete(oldKey);
+              sessionBackups.set(newKey, bp);
+            }
+            if (project) {
+              const oldBase = path.basename(p.oldPath).toLowerCase();
+              const newBase = p.newFileName.toLowerCase();
+              if (project.items[oldBase] && oldBase !== newBase) {
+                project.items[newBase] = {
+                  ...project.items[oldBase],
+                  fileName: p.newFileName,
+                };
+                delete project.items[oldBase];
+                projectDirty = true;
+              }
+            }
+          }
+          renamed.push({
+            id: p.id,
+            oldFilePath: p.oldPath,
+            newFilePath: p.newPath,
+            newFileName: p.newFileName,
+          });
+        }
+        if (project && projectDirty) {
+          await writePersistedProject(currentAlbumDir, project);
+        }
+
+        return { ok: true, renamed };
+      } catch (err) {
+        return {
+          ok: false,
+          renamed: [],
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
+
+  ipcMain.handle('gallery:open-window', async () => {
+    if (galleryWindow && !galleryWindow.isDestroyed()) {
+      galleryWindow.focus();
+      return;
+    }
+    const iconPath = path.join(__dirname, '../build/icon.ico');
+    galleryWindow = new BrowserWindow({
+      width: 1280,
+      height: 820,
+      minWidth: 780,
+      minHeight: 520,
+      backgroundColor: '#0e1014',
+      title: 'Sắp xếp ảnh — Hado Album Caption',
+      icon: fs.existsSync(iconPath) ? iconPath : undefined,
+      autoHideMenuBar: true,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#11141a',
+        symbolColor: '#94a3b8',
+        height: 37,
+      },
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    galleryWindow.removeMenu();
+    galleryWindow.setMenu(null);
+    galleryWindow.setMenuBarVisibility(false);
+    galleryWindow.webContents.on('before-input-event', (event, input) => {
+      if (
+        input.type === 'keyDown' &&
+        (input.key === 'Alt' || input.key === 'AltGraph') &&
+        !input.control &&
+        !input.meta &&
+        !input.shift
+      ) {
+        event.preventDefault();
+      }
+    });
+    galleryWindow.on('closed', () => {
+      galleryWindow = null;
+    });
+
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devUrl) {
+      const sep = devUrl.includes('?') ? '&' : '?';
+      galleryWindow.loadURL(`${devUrl}${sep}gallery=1`);
+    } else {
+      galleryWindow.loadFile(path.join(__dirname, '../dist/index.html'), {
+        query: { gallery: '1' },
+      });
+    }
+  });
+
+  ipcMain.on('gallery:sync', (e, msg: unknown) => {
+    if (mainWindow && !mainWindow.isDestroyed() && e.sender !== mainWindow.webContents) {
+      mainWindow.webContents.send('gallery:sync', msg);
+    }
+    if (galleryWindow && !galleryWindow.isDestroyed() && e.sender !== galleryWindow.webContents) {
+      galleryWindow.webContents.send('gallery:sync', msg);
+    }
+  });
+
+  ipcMain.handle('video:open-window', async () => {
+    if (videoWindow && !videoWindow.isDestroyed()) {
+      videoWindow.focus();
+      return;
+    }
+    const iconPath = path.join(__dirname, '../build/icon.ico');
+    videoWindow = new BrowserWindow({
+      width: 1360,
+      height: 860,
+      minWidth: 960,
+      minHeight: 620,
+      backgroundColor: '#0b0d11',
+      title: 'Tạo video nhanh — Hado Album Caption',
+      icon: fs.existsSync(iconPath) ? iconPath : undefined,
+      autoHideMenuBar: true,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#11141a',
+        symbolColor: '#94a3b8',
+        height: 37,
+      },
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    videoWindow.removeMenu();
+    videoWindow.setMenu(null);
+    videoWindow.setMenuBarVisibility(false);
+    videoWindow.webContents.on('before-input-event', (event, input) => {
+      if (
+        input.type === 'keyDown' &&
+        (input.key === 'Alt' || input.key === 'AltGraph') &&
+        !input.control &&
+        !input.meta &&
+        !input.shift
+      ) {
+        event.preventDefault();
+      }
+    });
+    videoWindow.on('closed', () => {
+      videoWindow = null;
+    });
+
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devUrl) {
+      const sep = devUrl.includes('?') ? '&' : '?';
+      videoWindow.loadURL(`${devUrl}${sep}video=1`);
+    } else {
+      videoWindow.loadFile(path.join(__dirname, '../dist/index.html'), {
+        query: { video: '1' },
+      });
+    }
+  });
+
+  ipcMain.on('video:sync', (e, msg: unknown) => {
+    if (mainWindow && !mainWindow.isDestroyed() && e.sender !== mainWindow.webContents) {
+      mainWindow.webContents.send('video:sync', msg);
+    }
+    if (videoWindow && !videoWindow.isDestroyed() && e.sender !== videoWindow.webContents) {
+      videoWindow.webContents.send('video:sync', msg);
+    }
+  });
+
+  ipcMain.handle('image:delete-file', async (_e, filePath: string) => {
+    try {
+      const resolved = path.resolve(filePath);
+      if (!currentAlbumDir || !isInsideDir(resolved, currentAlbumDir)) {
+        return { ok: false, error: 'Đường dẫn ảnh không nằm trong album đang mở.' };
+      }
+      if (!fs.existsSync(resolved)) {
+        return { ok: true };
+      }
+      await shell.trashItem(resolved);
+
+      const key = normalizeKey(resolved);
+      if (sessionBackups.has(key)) {
+        const oldBackup = sessionBackups.get(key)!;
+        sessionBackups.delete(key);
+        await fsp.unlink(oldBackup).catch(() => {});
+        const project = await readPersistedProject(currentAlbumDir);
+        if (project) {
+          delete project.items[path.basename(resolved).toLowerCase()];
+          await writePersistedProject(currentAlbumDir, project);
+        }
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
 
   ipcMain.handle('image:restore-original', async (_e, filePath: string) => {
     try {

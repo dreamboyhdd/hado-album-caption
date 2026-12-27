@@ -135,6 +135,23 @@ export interface SaveImageRequest {
   keepEditableBackup?: boolean;
 }
 
+export interface ExportFolderChoice {
+  folderPath: string;
+  folderName: string;
+}
+
+export interface SaveImageCopyRequest {
+  targetDir: string;
+  fileName: string;
+  sourceFilePath: string;
+  mimeType?: string;
+  data?: Uint8Array;
+  layers?: TextLayer[];
+  adjustments?: ImageAdjustments;
+  transform?: ImageTransform;
+  keepEditableBackup?: boolean;
+}
+
 export interface SavedEditRecord {
   fileName: string;
   layers: TextLayer[];
@@ -169,6 +186,74 @@ export interface SaveImageResult {
   error?: string;
 }
 
+export interface ReorderImagesItem {
+  id: string;
+  filePath: string;
+  newFileName: string;
+}
+
+export interface ReorderImagesResult {
+  ok: boolean;
+  renamed: Array<{
+    id: string;
+    oldFilePath: string;
+    newFilePath: string;
+    newFileName: string;
+  }>;
+  error?: string;
+}
+
+export interface GalleryItemSnapshot {
+  id: string;
+  filePath: string;
+  fileName: string;
+  ext: string;
+  sizeBytes: number;
+  status: 'untouched' | 'dirty' | 'saved';
+  fileVersion: number;
+  thumbUrl: string;
+  rotate90?: 0 | 90 | 180 | 270;
+}
+
+export interface VideoPhotoSyncSnapshot {
+  id: string;
+  fileName: string;
+  imageUrl: string;
+  backupUrl: string;
+  hasText: boolean;
+  isDirty: boolean;
+  layers: TextLayer[];
+  adjustments: ImageAdjustments;
+  transform: ImageTransform;
+  preferBackup: boolean;
+}
+
+export type VideoSyncMessage =
+  | { type: 'video:request-state' }
+  | {
+      type: 'video:state';
+      folderName: string;
+      photos: VideoPhotoSyncSnapshot[];
+    };
+
+export type GallerySyncMessage =
+  | { type: 'gallery:request-state' }
+  | {
+      type: 'gallery:state';
+      folderName: string;
+      items: GalleryItemSnapshot[];
+      currentId: string | null;
+    }
+  | {
+      type: 'gallery:apply-order';
+      orderedIds: string[];
+      addPrefix: boolean;
+      separator: '_' | '-' | ' ';
+    }
+  | { type: 'gallery:select-image'; imageId: string }
+  | { type: 'gallery:rotate-image'; imageId: string; delta: 90 | -90 }
+  | { type: 'gallery:applied'; ok: boolean; message: string };
+
 export interface AlbumLoadResult {
   folderPath: string;
   folderName: string;
@@ -202,9 +287,21 @@ export interface UpdateStatusInfo {
 export interface ElectronAPI {
   openAlbumDialog: () => Promise<AlbumLoadResult | null>;
   loadAlbumFolder: (folderPath: string) => Promise<AlbumLoadResult | null>;
+  addImagesToAlbum: (filePaths: string[]) => Promise<AlbumImageInfo[]>;
+  addBrowserFilesToAlbum?: (files: File[]) => Promise<AlbumImageInfo[]>;
+  reorderImages: (items: ReorderImagesItem[]) => Promise<ReorderImagesResult>;
+  openGalleryWindow: () => Promise<void>;
+  sendGallerySync: (msg: GallerySyncMessage) => void;
+  onGallerySync: (cb: (msg: GallerySyncMessage) => void) => () => void;
+  openVideoWindow: () => Promise<void>;
+  sendVideoSync: (msg: VideoSyncMessage) => void;
+  onVideoSync: (cb: (msg: VideoSyncMessage) => void) => () => void;
   getInitialAlbumFolder: () => Promise<string | null>;
   getSystemFonts: () => Promise<string[]>;
   saveImageDirect: (req: SaveImageRequest) => Promise<SaveImageResult>;
+  chooseExportFolder: () => Promise<ExportFolderChoice | null>;
+  saveImageCopy: (req: SaveImageCopyRequest) => Promise<SaveImageResult>;
+  deleteImageFile: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   restoreOriginalImage: (filePath: string) => Promise<SaveImageResult>;
   readImageBytes: (filePath: string, preferBackup: boolean) => Promise<{ bytes: Uint8Array; mimeType: string } | null>;
   revealInExplorer: (filePath: string) => Promise<void>;

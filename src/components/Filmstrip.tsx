@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, PenLine } from 'lucide-react';
+import { Check, EyeOff, Film, ImagePlus, LayoutGrid, PenLine, Trash2 } from 'lucide-react';
 import { AlbumImageInfo, ImageEditState } from '../types';
 import { buildAlbumImageUrl } from '../utils/canvasRenderer';
 
@@ -11,15 +11,16 @@ interface FilmstripProps {
   editStates: Record<string, ImageEditState>;
   currentIndex: number;
   filter: FilmstripFilter;
-  collapsed: boolean;
   height: number;
   onHeightChange: (h: number) => void;
   onResetHeight: () => void;
-  onToggleCollapse: () => void;
   onFilterChange: (f: FilmstripFilter) => void;
   onSelectIndex: (index: number) => void;
-  onPrev: () => void;
-  onNext: () => void;
+  onDropFiles: (files: FileList) => void;
+  onRemoveFromAlbum: (index: number) => void;
+  onRequestDeleteImage: (index: number) => void;
+  onOpenGallery: () => void;
+  onOpenVideoMaker: () => void;
 }
 
 export const Filmstrip: React.FC<FilmstripProps> = ({
@@ -28,15 +29,16 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   editStates,
   currentIndex,
   filter,
-  collapsed,
   height,
   onHeightChange,
   onResetHeight,
-  onToggleCollapse,
   onFilterChange,
   onSelectIndex,
-  onPrev,
-  onNext,
+  onDropFiles,
+  onRemoveFromAlbum,
+  onRequestDeleteImage,
+  onOpenGallery,
+  onOpenVideoMaker,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeThumbRef = useRef<HTMLButtonElement>(null);
@@ -53,6 +55,69 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   const suppressClickRef = useRef(false);
   const [isSwiping, setIsSwiping] = useState(false);
   const [isSplitting, setIsSplitting] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [thumbMenu, setThumbMenu] = useState<{ x: number; y: number; imgIdx: number } | null>(null);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    if (!thumbMenu) return;
+    const close = () => setThumbMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('resize', close);
+    };
+  }, [thumbMenu]);
+
+  const isExternalFileDrag = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer.types).includes('Files');
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      onDropFiles(e.dataTransfer.files);
+    }
+  };
 
   const stopMomentum = () => {
     if (momentumRafRef.current !== null) {
@@ -207,15 +272,25 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   };
 
   return (
-    <div className="filmstrip-shell">
-      {!collapsed && (
-        <div
-          className={`split-handle-h ${isSplitting ? 'is-dragging' : ''}`}
-          onPointerDown={startHeightSplit}
-          onDoubleClick={onResetHeight}
-          title="Kéo lên/xuống để thay đổi chiều cao thanh ảnh & 2 cột bên (double-click đặt lại)"
-        />
+    <div
+      className={`filmstrip-shell ${isDragOver ? 'is-dragover' : ''}`}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {isDragOver && (
+        <div className="filmstrip-drop-overlay">
+          <ImagePlus size={18} />
+          <span>Thả ảnh vào đây để thêm vào album</span>
+        </div>
       )}
+      <div
+        className={`split-handle-h ${isSplitting ? 'is-dragging' : ''}`}
+        onPointerDown={startHeightSplit}
+        onDoubleClick={onResetHeight}
+        title="Kéo lên/xuống để thay đổi chiều cao thanh ảnh & 2 cột bên (double-click đặt lại)"
+      />
       <div className="filmstrip-header">
         <div className="filter-tabs">
           <button
@@ -250,49 +325,39 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-            Ảnh {currentIndex + 1} / {images.length}
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <button
             type="button"
-            className="btn btn-sm btn-icon"
-            onClick={onPrev}
-            disabled={currentIndex <= 0}
-            title="Ảnh trước (←)"
+            className="filmstrip-sort-btn"
+            onClick={onOpenGallery}
+            disabled={images.length === 0}
+            title="Mở trang Gallery để kéo thả sắp xếp & đổi tên tiền tố số thứ tự"
           >
-            <ChevronLeft size={14} />
+            <LayoutGrid size={12.5} />
+            <span>Sắp xếp ảnh</span>
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-icon"
-            onClick={onNext}
-            disabled={currentIndex >= images.length - 1}
-            title="Ảnh tiếp theo (→)"
+            className="filmstrip-sort-btn is-video"
+            onClick={onOpenVideoMaker}
+            disabled={images.length === 0}
+            title="Mở trình tạo video nhanh kiểu CapCut từ album ảnh"
           >
-            <ChevronRight size={14} />
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-icon btn-ghost"
-            onClick={onToggleCollapse}
-            title={collapsed ? 'Hiện thanh ảnh thu nhỏ' : 'Ẩn thanh ảnh để xem ảnh lớn hơn'}
-          >
-            {collapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            <Film size={12.5} />
+            <span>Tạo video</span>
           </button>
         </div>
       </div>
 
-      {!collapsed && (
-        <div
-          className={`filmstrip-scroll ${isSwiping ? 'is-swiping' : ''}`}
-          ref={scrollRef}
-          style={{ height }}
-          onWheel={handleWheel}
-          onPointerDown={handleSwipeDown}
-          onClickCapture={handleClickCapture}
-          title="Bấm giữ và kéo trái/phải để vuốt xem danh sách ảnh"
-        >
+      <div
+        className={`filmstrip-scroll ${isSwiping ? 'is-swiping' : ''}`}
+        ref={scrollRef}
+        style={{ height }}
+        onWheel={handleWheel}
+        onPointerDown={handleSwipeDown}
+        onClickCapture={handleClickCapture}
+        title="Bấm giữ và kéo trái/phải để vuốt xem danh sách ảnh"
+      >
         {filteredIndices.length === 0 ? (
           <div style={{ width: '100%', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
             Không có ảnh nào trong bộ lọc này.
@@ -313,6 +378,25 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                 type="button"
                 className={`thumb-card ${isSelected ? 'is-selected' : ''}`}
                 onClick={() => onSelectIndex(imgIdx)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onSelectIndex(imgIdx);
+                  const menuW = 210;
+                  const menuH = 92;
+                  setThumbMenu({
+                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
+                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
+                    imgIdx,
+                  });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Delete' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onRequestDeleteImage(imgIdx);
+                  }
+                }}
                 draggable={false}
                 title={`${imgIdx + 1}. ${img.fileName}`}
               >
@@ -340,6 +424,41 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             );
           })
         )}
+      </div>
+
+      {thumbMenu && (
+        <div
+          className="canvas-context-menu"
+          style={{ left: thumbMenu.x, top: thumbMenu.y }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              const idx = thumbMenu.imgIdx;
+              setThumbMenu(null);
+              onRemoveFromAlbum(idx);
+            }}
+          >
+            <EyeOff size={13} />
+            <span>Bỏ khỏi album</span>
+          </button>
+          <div className="ctx-sep" />
+          <button
+            type="button"
+            className="ctx-item is-danger"
+            onClick={() => {
+              const idx = thumbMenu.imgIdx;
+              setThumbMenu(null);
+              onRequestDeleteImage(idx);
+            }}
+          >
+            <Trash2 size={13} />
+            <span>Xoá ảnh</span>
+            <span className="ctx-item-shortcut">Del</span>
+          </button>
         </div>
       )}
     </div>

@@ -658,7 +658,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <button
                         type="button"
                         className="tiny-btn"
-                        title="Nhân bản (Ctrl+D)"
+                        title="Nhân bản"
                         onClick={() => onDuplicateLayer(item.id)}
                       >
                         <Copy size={12} />
@@ -666,7 +666,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <button
                         type="button"
                         className="tiny-btn danger"
-                        title="Xoá (Delete)"
+                        title="Xoá (↑)"
                         onClick={() => onDeleteLayer(item.id)}
                       >
                         <Trash2 size={12} />

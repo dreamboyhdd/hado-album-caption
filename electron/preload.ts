@@ -3,6 +3,23 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 const api = {
   openAlbumDialog: () => ipcRenderer.invoke('album:open-dialog'),
   loadAlbumFolder: (folderPath: string) => ipcRenderer.invoke('album:load-folder', folderPath),
+  addImagesToAlbum: (filePaths: string[]) => ipcRenderer.invoke('album:add-images', filePaths),
+  reorderImages: (items: Array<{ id: string; filePath: string; newFileName: string }>) =>
+    ipcRenderer.invoke('album:reorder-images', items),
+  openGalleryWindow: () => ipcRenderer.invoke('gallery:open-window'),
+  sendGallerySync: (msg: unknown) => ipcRenderer.send('gallery:sync', msg),
+  onGallerySync: (cb: (msg: unknown) => void) => {
+    const handler = (_e: unknown, msg: unknown) => cb(msg);
+    ipcRenderer.on('gallery:sync', handler);
+    return () => ipcRenderer.removeListener('gallery:sync', handler);
+  },
+  openVideoWindow: () => ipcRenderer.invoke('video:open-window'),
+  sendVideoSync: (msg: unknown) => ipcRenderer.send('video:sync', msg),
+  onVideoSync: (cb: (msg: unknown) => void) => {
+    const handler = (_e: unknown, msg: unknown) => cb(msg);
+    ipcRenderer.on('video:sync', handler);
+    return () => ipcRenderer.removeListener('video:sync', handler);
+  },
   getInitialAlbumFolder: () => ipcRenderer.invoke('album:get-initial-folder'),
   getSystemFonts: () => ipcRenderer.invoke('fonts:list'),
   saveImageDirect: (req: {
@@ -14,6 +31,19 @@ const api = {
     transform?: unknown;
     keepEditableBackup?: boolean;
   }) => ipcRenderer.invoke('image:save-direct', req),
+  chooseExportFolder: () => ipcRenderer.invoke('dialog:choose-export-folder'),
+  saveImageCopy: (req: {
+    targetDir: string;
+    fileName: string;
+    sourceFilePath: string;
+    mimeType?: string;
+    data?: Uint8Array;
+    layers?: unknown[];
+    adjustments?: unknown;
+    transform?: unknown;
+    keepEditableBackup?: boolean;
+  }) => ipcRenderer.invoke('image:save-copy', req),
+  deleteImageFile: (filePath: string) => ipcRenderer.invoke('image:delete-file', filePath),
   restoreOriginalImage: (filePath: string) => ipcRenderer.invoke('image:restore-original', filePath),
   readImageBytes: (filePath: string, preferBackup: boolean) =>
     ipcRenderer.invoke('image:read-bytes', filePath, preferBackup),

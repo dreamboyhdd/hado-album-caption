@@ -413,23 +413,6 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
             placeholder={'Nhập hoặc dán list text\n(mỗi dòng 1 câu caption)...'}
           />
         </div>
-        <div className="list-input-meta">
-          <span>
-            Đã dùng: <strong style={{ color: 'var(--text-primary)' }}>{usedCount}</strong>/{items.length}
-          </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {usedCount > 0 && (
-              <button
-                type="button"
-                className={`list-meta-btn ${hideUsed ? 'is-active' : ''}`}
-                onClick={() => setHideUsed((v) => !v)}
-                title="Ẩn/hiện các dòng đang được dùng trên ảnh"
-              >
-                {hideUsed ? 'Hiện hết' : 'Ẩn đã dùng'}
-              </button>
-            )}
-          </div>
-        </div>
       </div>
 
       {/* Horizontal splitter: drag up/down to resize input box vs draggable button list */}
@@ -467,6 +450,24 @@ export const ListTextPanel: React.FC<ListTextPanelProps> = ({
             </button>
           </>
         )}
+      </div>
+
+      <div className="list-input-meta list-input-meta-lower">
+        <span>
+          Đã dùng: <strong style={{ color: 'var(--text-primary)' }}>{usedCount}</strong>/{items.length}
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {usedCount > 0 && (
+            <button
+              type="button"
+              className={`list-meta-btn ${hideUsed ? 'is-active' : ''}`}
+              onClick={() => setHideUsed((v) => !v)}
+              title="Ẩn/hiện các dòng đang được dùng trên ảnh"
+            >
+              {hideUsed ? 'Hiện hết' : 'Ẩn đã dùng'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Quick-filter keyword chips with add (+) and edit/remove support */}

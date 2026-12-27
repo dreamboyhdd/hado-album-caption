@@ -249,57 +249,167 @@ interface ShortcutsModalProps {
   onClose: () => void;
 }
 
-const SHORTCUTS: Array<{ label: string; keys: string[] }> = [
-  { label: 'Lưu ảnh hiện tại & sang ảnh tiếp theo', keys: ['Ctrl', 'Space'] },
-  { label: 'Trở lại ảnh trước', keys: ['Ctrl', 'Alt trái'] },
-  { label: 'Lưu trực tiếp ảnh hiện tại', keys: ['Ctrl', 'S'] },
-  { label: 'Lưu tất cả ảnh chưa lưu', keys: ['Ctrl', 'Shift', 'S'] },
-  { label: 'Chèn nhanh dòng chữ chưa dùng tiếp theo', keys: ['↓', 'hoặc', 'C'] },
-  { label: 'Xoá lớp chữ đang chọn (hoặc lớp trên cùng)', keys: ['↑', 'hoặc', 'Delete'] },
-  { label: 'Thêm hộp chữ mới (khi không đang gõ)', keys: ['T'] },
-  { label: 'Sửa trực tiếp nội dung chữ đang chọn', keys: ['Enter'] },
-  { label: 'Thoát gõ chữ / bỏ chọn', keys: ['Esc'] },
-  { label: 'Ảnh trước / Ảnh tiếp theo', keys: ['← / →'] },
-  { label: 'Chuyển ảnh nhanh (ngay cả khi đang gõ)', keys: ['Ctrl', '← / →'] },
-  { label: 'Hoàn tác / Làm lại (Undo / Redo)', keys: ['Ctrl', 'Z / Y'] },
-  { label: 'Sao chép / Dán lớp chữ sang ảnh khác', keys: ['Ctrl', 'C / V'] },
-  { label: 'Nhân bản lớp chữ', keys: ['Ctrl', 'D'] },
-  { label: 'Xoá lớp chữ đang chọn', keys: ['Delete'] },
-  { label: 'Di chuyển tinh chỉnh chữ 1px / 10px', keys: ['Shift', 'Mũi tên'] },
-  { label: 'Di chuyển vùng nhìn (Pan)', keys: ['Space', 'Kéo chuột'] },
-  { label: 'Phóng to / Thu nhỏ ảnh', keys: ['Ctrl', 'Cuộn chuột'] },
+interface ShortcutItem {
+  label: string;
+  combos: string[][];
+}
+
+interface ShortcutGroup {
+  title: string;
+  items: ShortcutItem[];
+}
+
+const SHORTCUT_GROUPS: ShortcutGroup[] = [
+  {
+    title: 'Điều hướng & Lưu',
+    items: [
+      { label: 'Ảnh trước / Ảnh tiếp theo', combos: [['←'], ['→']] },
+      { label: 'Lưu trực tiếp ảnh hiện tại', combos: [['Ctrl', 'S']] },
+      { label: 'Lưu tất cả ảnh chưa lưu', combos: [['Ctrl', 'Shift', 'S']] },
+      { label: 'Mở thư mục Album', combos: [['Ctrl', 'O']] },
+    ],
+  },
+  {
+    title: 'Thao tác chữ',
+    items: [
+      { label: 'Chèn nhanh dòng chữ chưa dùng tiếp theo', combos: [['↓']] },
+      { label: 'Xoá lớp chữ đang chọn (hoặc lớp trên cùng)', combos: [['↑']] },
+      { label: 'Thêm hộp chữ mới (khi không đang gõ)', combos: [['T']] },
+      { label: 'Sửa trực tiếp nội dung chữ đang chọn', combos: [['Enter']] },
+      { label: 'Thoát gõ chữ / bỏ chọn', combos: [['Esc']] },
+    ],
+  },
+  {
+    title: 'Chỉnh sửa & Sao chép',
+    items: [
+      { label: 'Hoàn tác / Làm lại (Undo / Redo)', combos: [['Ctrl', 'Z'], ['Ctrl', 'Y']] },
+      { label: 'Sao chép / Dán lớp chữ', combos: [['Ctrl', 'C'], ['Ctrl', 'V']] },
+      { label: 'Di chuyển tinh chỉnh chữ', combos: [['Shift', 'Mũi tên']] },
+    ],
+  },
+  {
+    title: 'Khác',
+    items: [
+      { label: 'Mở / đóng bảng phím tắt', combos: [['F1']] },
+    ],
+  },
 ];
 
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => {
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card modal-shortcuts" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">Phím tắt thao tác nhanh</div>
           <button type="button" className="btn btn-sm btn-icon btn-ghost" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
-        <div className="modal-body">
-          <div className="shortcut-table">
-            {SHORTCUTS.map((s) => (
-              <React.Fragment key={s.label}>
-                <div className="shortcut-label">{s.label}</div>
-                <div className="shortcut-keys">
-                  {s.keys.map((k) => (
-                    <span key={k} className="kbd">
-                      {k}
-                    </span>
-                  ))}
-                </div>
-              </React.Fragment>
-            ))}
-          </div>
+        <div className="modal-body shortcut-modal-body">
+          {SHORTCUT_GROUPS.map((group) => (
+            <div key={group.title} className="shortcut-group">
+              <div className="shortcut-group-title">{group.title}</div>
+              <div className="shortcut-list">
+                {group.items.map((item) => (
+                  <div key={item.label} className="shortcut-row">
+                    <div className="shortcut-label">{item.label}</div>
+                    <div className="shortcut-keys">
+                      {item.combos.map((combo, ci) => (
+                        <React.Fragment key={ci}>
+                          {ci > 0 && <span className="shortcut-sep">/</span>}
+                          <span className="shortcut-combo">
+                            {combo.map((k, ki) => (
+                              <React.Fragment key={ki}>
+                                {ki > 0 && <span className="shortcut-plus">+</span>}
+                                <span className="kbd">{k}</span>
+                              </React.Fragment>
+                            ))}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
         <div className="modal-footer">
           <button type="button" className="btn btn-primary" onClick={onClose}>
             Đóng
           </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface DeleteImageModalProps {
+  fileName: string;
+  imageUrl: string;
+  indexLabel: string;
+  onRemoveFromAlbum: () => void;
+  onDeleteFile: () => void;
+  onCancel: () => void;
+}
+
+export const DeleteImageModal: React.FC<DeleteImageModalProps> = ({
+  fileName,
+  imageUrl,
+  indexLabel,
+  onRemoveFromAlbum,
+  onDeleteFile,
+  onCancel,
+}) => {
+  return (
+    <div className="modal-backdrop" onClick={onCancel}>
+      <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">Xoá ảnh khỏi album?</div>
+          <button type="button" className="btn btn-sm btn-icon btn-ghost" onClick={onCancel}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="modal-body" style={{ gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <img
+              src={imageUrl}
+              alt={fileName}
+              style={{
+                width: 64,
+                height: 64,
+                objectFit: 'cover',
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                flexShrink: 0,
+              }}
+            />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)', wordBreak: 'break-all' }}>
+                {fileName}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                {indexLabel}
+              </div>
+            </div>
+          </div>
+          <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+            <strong>Bỏ khỏi album</strong> chỉ ẩn ảnh khỏi phiên làm việc này (giữ nguyên file).{' '}
+            <strong>Xoá file ảnh</strong> sẽ chuyển vào Thùng rác (app) hoặc xoá khỏi thư mục (web).
+          </p>
+        </div>
+        <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+          <button type="button" className="btn" onClick={onCancel}>
+            Huỷ
+          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn" onClick={onRemoveFromAlbum}>
+              Bỏ khỏi album
+            </button>
+            <button type="button" className="btn btn-danger" onClick={onDeleteFile}>
+              Xoá file ảnh
+            </button>
+          </div>
         </div>
       </div>
     </div>

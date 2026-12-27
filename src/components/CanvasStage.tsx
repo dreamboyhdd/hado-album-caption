@@ -1,10 +1,20 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
   FolderOpen,
   ImagePlus,
+  ListPlus,
+  Pencil,
   RotateCw,
+  Save,
+  Trash2,
+  Type,
   Upload,
 } from 'lucide-react';
 import { AlbumImageInfo, AppSettings, ImageCrop, ImageEditState, ImageTransform, TextLayer } from '../types';
@@ -40,8 +50,16 @@ interface CanvasStageProps {
   cropAspectRatio: number | null;
   onUpdateCropLive: (crop: ImageCrop) => void;
   onCommitCropHistory: () => void;
-  onZoomChange: (nextZoom: number) => void;
   onSelectLayer: (id: string | null) => void;
+  canPaste: boolean;
+  onAddText: () => void;
+  onInsertNextText: () => void;
+  onSaveCurrent: () => void;
+  onCopyLayer: (id: string) => void;
+  onPasteLayer: () => void;
+  onDuplicateLayer: (id: string) => void;
+  onDeleteLayer: (id: string) => void;
+  onMoveLayerOrder: (id: string, dir: 'up' | 'down') => void;
   onUpdateLayerLive: (id: string, patch: Partial<TextLayer>) => void;
   onCommitHistory: (beforeLayers?: TextLayer[], label?: string) => void;
   onStartInlineEdit: (id: string) => void;
@@ -118,8 +136,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   cropAspectRatio,
   onUpdateCropLive,
   onCommitCropHistory,
-  onZoomChange,
   onSelectLayer,
+  canPaste,
+  onAddText,
+  onInsertNextText,
+  onSaveCurrent,
+  onCopyLayer,
+  onPasteLayer,
+  onDuplicateLayer,
+  onDeleteLayer,
+  onMoveLayerOrder,
   onUpdateLayerLive,
   onCommitHistory,
   onStartInlineEdit,
@@ -144,15 +170,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [imgLoadedKey, setImgLoadedKey] = useState<string>('');
   const [imgError, setImgError] = useState<string | null>(null);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [spaceHeld, setSpaceHeld] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [activeMetrics, setActiveMetrics] = useState<LayerMetrics | null>(null);
-  const [snapGuide, setSnapGuide] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
+  const [snapGuide, setSnapGuide] = useState<{
+    v: boolean;
+    h: 'center' | 'top100' | 'bottom100' | null;
+  }>({ v: false, h: null });
+  const [isMovingLayer, setIsMovingLayer] = useState(false);
   const [rotatingAngle, setRotatingAngle] = useState<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [cursorMode, setCursorMode] = useState<'default' | 'grab' | 'grabbing' | 'move'>('grab');
   const [swipeDx, setSwipeDx] = useState(0);
   const [swipeAnimating, setSwipeAnimating] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    layerId: string | null;
+  } | null>(null);
   const [dropTextPreview, setDropTextPreview] = useState<{
     x: number;
     y: number;
@@ -295,30 +329,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       cancelled = true;
     };
   }, [currentImage?.id, currentLoadUrl, imageKey, putInImageCache]);
-
-  // Track Spacebar for panning
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
-          e.preventDefault();
-          setSpaceHeld(true);
-        }
-      }
-    };
-    const up = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        setSpaceHeld(false);
-      }
-    };
-    window.addEventListener('keydown', down);
-    window.addEventListener('keyup', up);
-    return () => {
-      window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-    };
-  }, []);
 
   // Display dimensions reflect rotation/straighten, and crop when NOT in crop mode
   const displayDims = imgSize
@@ -581,15 +591,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         let nextY = clamp(drag.origY + dyImg / imgSize.h, 0.02, 0.98);
 
         let snapV = false;
-        let snapH = false;
+        let snapH: 'center' | 'top100' | 'bottom100' | null = null;
         if (settings.showSnapGuides && !e.shiftKey) {
-          if (Math.abs(nextX - 0.5) < 0.012) {
+          const snapTol = 0.012;
+          if (Math.abs(nextX - 0.5) < snapTol) {
             nextX = 0.5;
             snapV = true;
           }
-          if (Math.abs(nextY - 0.5) < 0.012) {
+          const canMarginSnap = Boolean(displayDims && displayDims.height > 260);
+          const top100Ratio = canMarginSnap && displayDims ? 100 / displayDims.height : null;
+          const bottom100Ratio =
+            canMarginSnap && displayDims ? (displayDims.height - 100) / displayDims.height : null;
+
+          if (Math.abs(nextY - 0.5) < snapTol) {
             nextY = 0.5;
-            snapH = true;
+            snapH = 'center';
+          } else if (top100Ratio !== null && Math.abs(nextY - top100Ratio) < snapTol) {
+            nextY = top100Ratio;
+            snapH = 'top100';
+          } else if (bottom100Ratio !== null && Math.abs(nextY - bottom100Ratio) < snapTol) {
+            nextY = bottom100Ratio;
+            snapH = 'bottom100';
           }
         }
         setSnapGuide({ v: snapV, h: snapH });
@@ -633,7 +655,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       setIsPanning(false);
       setCursorMode('grab');
       document.body.classList.remove('is-swiping-photo', 'is-moving-layer');
-      setSnapGuide({ v: false, h: false });
+      setSnapGuide({ v: false, h: null });
+      setIsMovingLayer(false);
       setRotatingAngle(null);
       if (drag.mode === 'crop-move' && surfaceW > 0 && surfaceH > 0) {
         const dx = (e.clientX - drag.startClientX) / surfaceW;
@@ -769,7 +792,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   );
 
   const handleViewportPointerMoveHover = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current || !imgSize || spaceHeld) return;
+    if (dragRef.current || !imgSize) return;
     const pt = toImagePoint(e.clientX, e.clientY);
     if (!pt) {
       setCursorMode('grab');
@@ -793,7 +816,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!imgSize) return;
-    if (e.button === 1 || (e.button === 0 && spaceHeld)) {
+    setContextMenu(null);
+    if (e.button === 1) {
       e.preventDefault();
       setIsPanning(true);
       setCursorMode('grabbing');
@@ -826,6 +850,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (!targetLayer) return;
       onSelectLayer(hit.id);
       setCursorMode('grabbing');
+      setIsMovingLayer(true);
       document.body.classList.add('is-moving-layer');
       const beforeLayers = layers.map((l) => ({
         ...l,
@@ -913,13 +938,52 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     };
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!imgSize) return;
-    if (e.ctrlKey || e.metaKey) {
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('resize', close);
+    };
+  }, [contextMenu]);
+
+  const handleViewportContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!imgSize || isCropMode || isInlineEditing) return;
+    const pt = toImagePoint(e.clientX, e.clientY);
+    const hit = pt ? hitTestLayer(metricsRef.current, pt.x, pt.y) : null;
+    if (hit) {
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const next = clamp(zoom * factor, 0.35, 5);
-      onZoomChange(Math.abs(next - 1) < 0.04 ? 1 : next);
+      e.stopPropagation();
+      onSelectLayer(hit.id);
+      const menuW = 206;
+      const menuH = layers.length > 1 ? 268 : 206;
+      setContextMenu({
+        x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
+        y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
+        layerId: hit.id,
+      });
+    } else {
+      e.preventDefault();
+      e.stopPropagation();
+      const menuW = 236;
+      const menuH = 192;
+      setContextMenu({
+        x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
+        y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
+        layerId: null,
+      });
     }
   };
 
@@ -1024,8 +1088,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 <span>Tự nhớ phông, màu, viền và vị trí cho ảnh sau.</span>
               </div>
               <div className="welcome-tip">
-                <strong><span className="kbd">Ctrl</span> + <span className="kbd">Enter</span></strong>
-                <span>Lưu trực tiếp ảnh hiện tại và nhảy sang ảnh kế tiếp.</span>
+                <strong><span className="kbd">↓</span> Chèn chữ từ List Text</strong>
+                <span>Chèn nhanh dòng chưa dùng tiếp theo và đánh dấu đã dùng.</span>
               </div>
               <div className="welcome-tip">
                 <strong>Giữ ảnh nét 100%</strong>
@@ -1048,12 +1112,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* Main interactive viewport */}
       <div
         ref={viewportRef}
-        className={`canvas-viewport ${spaceHeld ? 'is-space-held' : ''} ${isPanning ? 'is-panning' : ''}`}
+        className={`canvas-viewport ${isPanning ? 'is-panning' : ''}`}
         style={{ cursor: cursorMode === 'grabbing' ? 'grabbing' : cursorMode }}
         onPointerMove={handleViewportPointerMoveHover}
         onPointerDown={handleViewportPointerDown}
         onDoubleClick={handleViewportDoubleClick}
-        onWheel={handleWheel}
+        onContextMenu={handleViewportContextMenu}
       >
         {imgError ? (
           <div style={{ color: '#fca5a5', textAlign: 'center', padding: 24 }}>
@@ -1089,9 +1153,106 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               >
               <canvas ref={canvasRef} className="stage-canvas" />
 
-              {/* Snap-to-center guides */}
+              {/* Fixed top/bottom 100px reference lines shown subtly while dragging */}
+              {isMovingLayer && !isCropMode && settings.showSnapGuides && displayDims && displayDims.height > 260 && (
+                <>
+                  {snapGuide.h !== 'top100' && (
+                    <div
+                      className="margin-guide-h"
+                      style={{ top: 100 * effectiveScale }}
+                    />
+                  )}
+                  {snapGuide.h !== 'bottom100' && (
+                    <div
+                      className="margin-guide-h"
+                      style={{ top: surfaceH - 100 * effectiveScale }}
+                    />
+                  )}
+                </>
+              )}
+
+              {/* Snap-to-center & fixed 100px margin guides */}
               {snapGuide.v && <div className="snap-guide-v" style={{ left: '50%' }} />}
-              {snapGuide.h && <div className="snap-guide-h" style={{ top: '50%' }} />}
+              {snapGuide.h === 'center' && <div className="snap-guide-h" style={{ top: '50%' }} />}
+              {snapGuide.h === 'top100' && displayDims && (
+                <div className="snap-guide-h" style={{ top: 100 * effectiveScale }} />
+              )}
+              {snapGuide.h === 'bottom100' && displayDims && (
+                <div className="snap-guide-h" style={{ top: surfaceH - 100 * effectiveScale }} />
+              )}
+
+              {/* Live alignment axis lines & edge-to-center px rulers while dragging text */}
+              {isMovingLayer && !isCropMode && activeMetrics && displayDims && (() => {
+                const cxScreen = clamp(activeMetrics.cx * effectiveScale, 0, surfaceW);
+                const cyScreen = clamp(activeMetrics.cy * effectiveScale, 0, surfaceH);
+
+                const isTopHalf = activeMetrics.cy <= displayDims.height / 2;
+                const isLeftHalf = activeMetrics.cx <= displayDims.width / 2;
+
+                const distY = Math.max(
+                  0,
+                  Math.round(isTopHalf ? activeMetrics.cy : displayDims.height - activeMetrics.cy)
+                );
+                const distX = Math.max(
+                  0,
+                  Math.round(isLeftHalf ? activeMetrics.cx : displayDims.width - activeMetrics.cx)
+                );
+
+                const vSpanTop = isTopHalf ? 0 : cyScreen;
+                const vSpanLen = isTopHalf ? cyScreen : surfaceH - cyScreen;
+                const hSpanLeft = isLeftHalf ? 0 : cxScreen;
+                const hSpanLen = isLeftHalf ? cxScreen : surfaceW - cxScreen;
+
+                const vLabelY = clamp(vSpanTop + vSpanLen / 2, 16, Math.max(16, surfaceH - 16));
+                const vLabelOnLeft = cxScreen > surfaceW - 76;
+
+                const hLabelX = clamp(hSpanLeft + hSpanLen / 2, 34, Math.max(34, surfaceW - 34));
+                const hLabelBelow = cyScreen < 30;
+
+                return (
+                  <div className="measure-overlay" aria-hidden="true">
+                    {/* Dashed full-width/full-height axis lines through layer center */}
+                    {!snapGuide.h && (
+                      <div className="measure-axis-h" style={{ top: cyScreen }} />
+                    )}
+                    {!snapGuide.v && (
+                      <div className="measure-axis-v" style={{ left: cxScreen }} />
+                    )}
+
+                    {/* Vertical distance span: top->center or center->bottom */}
+                    <div
+                      className="measure-span-v"
+                      style={{ left: cxScreen, top: vSpanTop, height: Math.max(0, vSpanLen) }}
+                    >
+                      <span className="measure-tick-h is-start" />
+                      <span className="measure-tick-h is-end" />
+                    </div>
+                    <div
+                      className={`measure-badge ${vLabelOnLeft ? 'is-left-of-line' : 'is-right-of-line'} ${
+                        snapGuide.h === 'top100' || snapGuide.h === 'bottom100' ? 'is-snapped' : ''
+                      }`}
+                      style={{ left: cxScreen, top: vLabelY }}
+                    >
+                      {isTopHalf ? '↑' : '↓'} {distY}px
+                    </div>
+
+                    {/* Horizontal distance span: left->center or center->right */}
+                    <div
+                      className="measure-span-h"
+                      style={{ top: cyScreen, left: hSpanLeft, width: Math.max(0, hSpanLen) }}
+                    >
+                      <span className="measure-tick-v is-start" />
+                      <span className="measure-tick-v is-end" />
+                    </div>
+                    <div
+                      className={`measure-badge ${hLabelBelow ? 'is-below-line' : 'is-above-line'}`}
+                      style={{ left: hLabelX, top: cyScreen }}
+                    >
+                      {isLeftHalf ? '←' : '→'} {distX}px
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Live crosshair indicator when dragging text from List Text */}
               {dropTextPreview && (
@@ -1218,8 +1379,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       e.preventDefault();
                       e.stopPropagation();
                       onEndInlineEdit();
-                    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                      onEndInlineEdit();
                     }
                   }}
                   onBlur={() => {
@@ -1256,6 +1415,175 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           <ChevronLeft size={15} /> Ảnh trước
         </div>
       )}
+
+      {/* Right-click context menu for canvas text layers */}
+      {contextMenu && (() => {
+        const ctxIdx = contextMenu.layerId
+          ? layers.findIndex((l) => l.id === contextMenu.layerId)
+          : -1;
+        const hasLayer = contextMenu.layerId !== null && ctxIdx >= 0;
+        const layerId = contextMenu.layerId;
+        const closeMenu = () => setContextMenu(null);
+
+        return (
+          <div
+            className="canvas-context-menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {hasLayer && layerId ? (
+              <>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    closeMenu();
+                    onSelectLayer(layerId);
+                    onStartInlineEdit(layerId);
+                  }}
+                >
+                  <Pencil size={13} />
+                  <span>Sửa chữ</span>
+                  <span className="ctx-item-shortcut">Enter</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    closeMenu();
+                    onCopyLayer(layerId);
+                  }}
+                >
+                  <Copy size={13} />
+                  <span>Sao chép</span>
+                  <span className="ctx-item-shortcut">Ctrl+C</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  disabled={!canPaste}
+                  onClick={() => {
+                    closeMenu();
+                    onPasteLayer();
+                  }}
+                >
+                  <ClipboardPaste size={13} />
+                  <span>Dán</span>
+                  <span className="ctx-item-shortcut">Ctrl+V</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    closeMenu();
+                    onDuplicateLayer(layerId);
+                  }}
+                >
+                  <CopyPlus size={13} />
+                  <span>Nhân bản</span>
+                </button>
+                {layers.length > 1 && (
+                  <>
+                    <div className="ctx-sep" />
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      disabled={ctxIdx >= layers.length - 1}
+                      onClick={() => {
+                        closeMenu();
+                        onMoveLayerOrder(layerId, 'up');
+                      }}
+                    >
+                      <ArrowUp size={13} />
+                      <span>Đưa lên trên</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      disabled={ctxIdx <= 0}
+                      onClick={() => {
+                        closeMenu();
+                        onMoveLayerOrder(layerId, 'down');
+                      }}
+                    >
+                      <ArrowDown size={13} />
+                      <span>Đưa xuống dưới</span>
+                    </button>
+                  </>
+                )}
+                <div className="ctx-sep" />
+                <button
+                  type="button"
+                  className="ctx-item is-danger"
+                  onClick={() => {
+                    closeMenu();
+                    onDeleteLayer(layerId);
+                  }}
+                >
+                  <Trash2 size={13} />
+                  <span>Xoá</span>
+                  <span className="ctx-item-shortcut">↑</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    closeMenu();
+                    onAddText();
+                  }}
+                >
+                  <Type size={13} />
+                  <span>Thêm chữ nhanh</span>
+                  <span className="ctx-item-shortcut">T</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    closeMenu();
+                    onInsertNextText();
+                  }}
+                >
+                  <ListPlus size={13} />
+                  <span>Chèn dòng List Text tiếp</span>
+                  <span className="ctx-item-shortcut">↓</span>
+                </button>
+                <div className="ctx-sep" />
+                <button
+                  type="button"
+                  className="ctx-item"
+                  disabled={!canPaste}
+                  onClick={() => {
+                    closeMenu();
+                    onPasteLayer();
+                  }}
+                >
+                  <ClipboardPaste size={13} />
+                  <span>Dán lớp chữ</span>
+                  <span className="ctx-item-shortcut">Ctrl+V</span>
+                </button>
+                <div className="ctx-sep" />
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    closeMenu();
+                    onSaveCurrent();
+                  }}
+                >
+                  <Save size={13} />
+                  <span>Lưu ảnh này</span>
+                  <span className="ctx-item-shortcut">Ctrl+S</span>
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {isDragOver && (
         <div className="drag-overlay">

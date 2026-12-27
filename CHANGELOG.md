@@ -5,6 +5,23 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-27
+
+### Tính năng mới
+- **Trang Gallery Sắp xếp ảnh:** mở ngay trong app hoặc tách thành **cửa sổ riêng độc lập** (đồng bộ realtime, đồng nhất header Windows & chặn phím `Alt` bật menu). Hỗ trợ xem **Lưới (Nhỏ/Vừa/Lớn)** & **Danh sách**, kéo thả mượt (Pointer Events + FLIP animation), sắp xếp nhanh **A–Z / Đảo ngược**, **xoay nhanh 90°** ngay trên thẻ ảnh, phím **`Ctrl + S`** áp dụng sắp xếp kèm overlay loading tối giản, và **tự động gắn/cập nhật tiền tố STT** an toàn (2 pha qua file tạm, tự gỡ tiền tố số cũ).
+- **Trình Tạo video nhanh kiểu CapCut:** mở ngay trong app hoặc tách **cửa sổ riêng độc lập**. Hỗ trợ lọc ảnh **Đã có chữ**, kéo thả **âm thanh & ảnh từ bên ngoài** thẳng vào kho media hoặc timeline, xem trước có hiệu ứng **Mờ dần / Zoom nhẹ / Nền mờ vừa khung**, chỉnh thời lượng tất cả ảnh **`0.2s–15s`** kèm nút **Vừa bài nhạc**, timeline đa track có **thanh cuộn ngang custom**, kéo giãn 3 panel (trái/phải/dưới), menu chuột phải đầy đủ, và **hộp thoại xuất video** chọn định dạng (`MP4 (H.264)`, `WebM VP9`, `WebM VP8`), chất lượng (`720p` / `1080p` / `1080p Cao` chuẩn TikTok & Reels), `30/60 fps` và tỉ lệ **`9:16` / `1:1` / `16:9` / `Gốc`**.
+- **Save As (Lưu toàn bộ album sang thư mục khác):** thay nút **Lưu & Tiếp** trên header, hỗ trợ copy nguyên bản cho ảnh chưa chỉnh và xuất đầy đủ ảnh đã chỉnh sang thư mục mới.
+- **Kéo thả thêm ảnh vào album & xoá ảnh:** kéo thả 1 hoặc nhiều ảnh từ bên ngoài thẳng vào thanh Filmstrip; bấm **`Delete`** hoặc chuột phải trên ảnh thu nhỏ để **Bỏ khỏi album** hoặc **Xoá file ảnh** (vào Thùng rác Windows trên bản app).
+- **Menu chuột phải trên khung ảnh:** chuột phải vào lớp chữ (Sửa / Sao chép / Dán / Nhân bản / Thứ tự lớp / Xoá) hoặc vùng ảnh trống (Thêm chữ nhanh / Chèn dòng List Text tiếp / Dán / **Lưu ảnh này**).
+- **Thước đo căn chỉnh `px` & mốc `100px`:** khi kéo chữ sẽ hiện đường gióng nét đứt, khoảng cách `px` tới mép trên/dưới/trái/phải và 2 đường bắt dính cố định cách **`Top 100px` / `Bottom 100px`**.
+
+### Cải tiến & Sửa lỗi
+- Tinh gọn bộ phím tắt (bỏ `Ctrl + Space`, `Ctrl + Enter`, `Ctrl + D`, `Ctrl + ←/→`, `PageUp/PageDown`, `Ctrl + Alt trái`, `C`, `Backspace`, `Space + kéo`, `Ctrl + cuộn`; giữ `Delete` xoá chữ/ảnh và `Ctrl + S` trong Gallery).
+- Thiết kế lại bảng **Phím tắt thao tác nhanh (`F1`)** theo 4 nhóm dễ đọc hơn.
+- Chuyển nút ẩn/hiện thanh ảnh thu nhỏ lên header, gỡ cụm `Ảnh X/Y` thừa bên phải Filmstrip, và đưa `Đã dùng: X/Y` + `Ẩn đã dùng` xuống cùng ô tìm kiếm List Text.
+- Chỉnh sửa lỗi sửa chữ nhanh trong Gallery (double-click nút xoay 90° không còn làm thoát trang Gallery) và lỗi đổi tên ảnh hàng loạt trên bản Web (`webFallback.ts` đọc toàn bộ bytes vào RAM và kiểm tra dung lượng trước khi xoá tên cũ).
+- Nâng cấp thanh tiêu đề cửa sổ phụ & chặn phím `Alt` bật menu hệ thống trên cả `mainWindow`, `galleryWindow`, `videoWindow`.
+
 ## [1.3.0] - 2026-12-27
 
 ### Tính năng mới

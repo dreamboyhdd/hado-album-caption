@@ -10,7 +10,7 @@ Phần mềm desktop chạy trên Windows giúp **thêm chữ nhanh và liên t�
   - Mở thư mục hoặc kéo thả trực tiếp thư mục/ảnh vào cửa sổ (hỗ trợ `JPG`, `JPEG`, `PNG`, `WEBP`).
   - Thanh ảnh thu nhỏ (Filmstrip) có bộ lọc: **Tất cả / Chưa chỉnh / Chưa lưu / Đã lưu** và thanh tiến độ.
   - Tự động **nhớ kiểu chữ, hiệu ứng và vị trí** khi thêm chữ sang ảnh tiếp theo.
-  - Phím tắt liền mạch: `T` (thêm chữ & focus ngay) → gõ nội dung → `Ctrl + Enter` (lưu trực tiếp & sang ảnh kế tiếp).
+  - Phím tắt liền mạch: `T` (thêm chữ & focus ngay) → gõ nội dung → `Ctrl + S` (lưu trực tiếp) → `→` (sang ảnh kế tiếp).
 - **Trình chỉnh sửa chữ đầy đủ (WYSIWYG 100%)**
   - Nhiều lớp chữ trên cùng 1 ảnh, hỗ trợ gõ nhiều dòng tiếng Việt có dấu.
   - Kéo thả vị trí tự do (có đường căn giữa tự bắt dính — Snap Guides).
@@ -31,24 +31,18 @@ Phần mềm desktop chạy trên Windows giúp **thêm chữ nhanh và liên t�
 
 | Phím tắt | Tác dụng |
 |---|---|
-| `Ctrl + Space` *(hoặc `Ctrl + Enter`)* | Lưu trực tiếp ảnh hiện tại & chuyển sang ảnh tiếp theo |
-| `Ctrl + Alt trái` | Trở lại ảnh trước |
+| `←` / `→` | Ảnh trước / Ảnh tiếp theo |
 | `Ctrl + S` | Lưu trực tiếp ảnh hiện tại |
 | `Ctrl + Shift + S` | Lưu tất cả ảnh chưa lưu |
-| `↓` hoặc `C` | Chèn nhanh dòng chữ chưa dùng (chưa có tích xanh) tiếp theo trong List Text |
-| `↑` hoặc `Delete` | Xoá lớp chữ đang chọn (hoặc lớp trên cùng) |
+| `Ctrl + O` | Mở thư mục Album |
+| `↓` | Chèn nhanh dòng chữ chưa dùng (chưa có tích xanh) tiếp theo trong List Text |
+| `↑` | Xoá lớp chữ đang chọn (hoặc lớp trên cùng) |
 | `T` | Thêm hộp chữ mới (kế thừa style ảnh gần nhất) |
 | `Enter` | Sửa nội dung chữ trực tiếp trên ảnh |
 | `Esc` | Thoát chế độ gõ chữ / bỏ chọn |
-| `←` / `→` (hoặc `PageUp` / `PageDown`) | Ảnh trước / Ảnh tiếp theo |
-| `Ctrl + ←` / `Ctrl + →` | Chuyển ảnh ngay cả khi đang gõ chữ |
-| `Ctrl + Z` / `Ctrl + Y` | Hoàn tác / Làm lại |
+| `Ctrl + Z` / `Ctrl + Y` *(hoặc `Ctrl + Shift + Z`)* | Hoàn tác / Làm lại |
 | `Ctrl + C` / `Ctrl + V` | Sao chép / Dán lớp chữ sang ảnh khác |
-| `Ctrl + D` | Nhân bản lớp chữ |
 | `Shift + phím mũi tên` | Di chuyển tinh chỉnh vị trí chữ |
-| `Delete` | Xoá lớp chữ đang chọn |
-| `Space + kéo chuột` | Di chuyển vùng nhìn (Pan) |
-| `Ctrl + cuộn chuột` | Phóng to / Thu nhỏ |
 | `F1` | Mở bảng phím tắt |
 
 ## Cách chạy & đóng gói trên Windows

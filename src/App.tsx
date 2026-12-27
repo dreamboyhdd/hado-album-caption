@@ -5,16 +5,17 @@ import {
   ChevronLeft,
   CheckCircle2,
   Download,
+  FolderOutput,
   FolderSearch,
   HelpCircle,
   Maximize2,
+  PanelBottom,
   PanelLeft,
   PanelRight,
   Redo2,
   Save,
   SaveAll,
   Settings,
-  SkipForward,
   Undo2,
   ZoomIn,
   ZoomOut,
@@ -24,6 +25,7 @@ import {
   AlbumLoadResult,
   AppSettings,
   EditHistoryEntry,
+  GalleryItemSnapshot,
   ImageAdjustments,
   ImageCrop,
   ImageEditState,
@@ -68,7 +70,15 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { ListTextPanel } from './components/ListTextPanel';
 import { Filmstrip, FilmstripFilter } from './components/Filmstrip';
 import { WorkspaceHub } from './components/WorkspaceHub';
-import { SettingsModal, ShortcutsModal, UnsavedDialog } from './components/Modals';
+import { DeleteImageModal, SettingsModal, ShortcutsModal, UnsavedDialog } from './components/Modals';
+import { GallerySorter } from './components/GallerySorter';
+import { VideoMaker } from './components/VideoMaker';
+import { VideoPhotoSource } from './utils/videoEngine';
+import {
+  buildPrefixedName,
+  ensureUniqueFileNames,
+  PrefixSeparator,
+} from './utils/galleryOrder';
 
 const STORAGE_SETTINGS_KEY = 'acs:settings:v1';
 const STORAGE_STYLE_KEY = 'acs:default-style:v1';
@@ -225,6 +235,10 @@ export default function App() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+  const [showGallery, setShowGallery] = useState<boolean>(false);
+  const [showVideoMaker, setShowVideoMaker] = useState<boolean>(false);
+  const [isApplyingOrder, setIsApplyingOrder] = useState<boolean>(false);
+  const [deleteImageIdx, setDeleteImageIdx] = useState<number | null>(null);
   const [showListPanel, setShowListPanel] = useState<boolean>(true);
   const [showInspector, setShowInspector] = useState<boolean>(true);
   const [inspectorTab, setInspectorTab] = useState<'text' | 'crop' | 'color' | 'history'>('text');
@@ -823,6 +837,277 @@ export default function App() {
     }
   }, [performOpenDialog]);
 
+  const videoPhotoSources: VideoPhotoSource[] = useMemo(() => {
+    if (!album) return [];
+    return album.images.map((img) => {
+      const st = editStates[img.id];
+      const version = st?.fileVersion ?? 1;
+      const layers = st?.layers ?? [];
+      return {
+        id: img.id,
+        fileName: img.fileName,
+        imageUrl: buildAlbumImageUrl(img.filePath, version, false),
+        backupUrl: buildAlbumImageUrl(img.filePath, version, Boolean(st?.hasSessionBackup)),
+        hasText: layers.length > 0,
+        isDirty: st?.status === 'dirty',
+        layers,
+        adjustments: st?.adjustments ?? DEFAULT_ADJUSTMENTS,
+        transform: st?.transform ?? DEFAULT_TRANSFORM,
+        preferBackup: Boolean(st?.hasSessionBackup),
+      };
+    });
+  }, [album, editStates]);
+
+  // Sync live video sources to any open standalone Video Maker window
+  useEffect(() => {
+    window.electronAPI.sendVideoSync({
+      type: 'video:state',
+      folderName: album?.folderName ?? '',
+      photos: videoPhotoSources,
+    });
+  }, [album?.folderName, videoPhotoSources]);
+
+  useEffect(() => {
+    const unsub = window.electronAPI.onVideoSync((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'video:request-state') {
+        const curAlbum = albumRef.current;
+        const curImages = curAlbum?.images ?? [];
+        window.electronAPI.sendVideoSync({
+          type: 'video:state',
+          folderName: curAlbum?.folderName ?? '',
+          photos: curImages.map((img) => {
+            const st = editStatesRef.current[img.id];
+            const version = st?.fileVersion ?? 1;
+            const layers = st?.layers ?? [];
+            return {
+              id: img.id,
+              fileName: img.fileName,
+              imageUrl: buildAlbumImageUrl(img.filePath, version, false),
+              backupUrl: buildAlbumImageUrl(img.filePath, version, Boolean(st?.hasSessionBackup)),
+              hasText: layers.length > 0,
+              isDirty: st?.status === 'dirty',
+              layers,
+              adjustments: st?.adjustments ?? DEFAULT_ADJUSTMENTS,
+              transform: st?.transform ?? DEFAULT_TRANSFORM,
+              preferBackup: Boolean(st?.hasSessionBackup),
+            };
+          }),
+        });
+      }
+    });
+    return unsub;
+  }, []);
+
+  const handleOpenVideoWindow = useCallback(async () => {
+    await window.electronAPI.openVideoWindow();
+    setShowVideoMaker(false);
+  }, []);
+
+  const galleryItems: GalleryItemSnapshot[] = useMemo(() => {
+    if (!album) return [];
+    return album.images.map((img) => {
+      const st = editStates[img.id];
+      const version = st?.fileVersion ?? 1;
+      return {
+        id: img.id,
+        filePath: img.filePath,
+        fileName: img.fileName,
+        ext: img.ext,
+        sizeBytes: img.sizeBytes,
+        status: st?.status ?? 'untouched',
+        fileVersion: version,
+        thumbUrl: buildAlbumImageUrl(img.filePath, version, false),
+        rotate90: st?.transform.rotate90 ?? 0,
+      };
+    });
+  }, [album, editStates]);
+
+  const handleApplyGalleryOrder = useCallback(
+    async (orderedIds: string[], addPrefix: boolean, separator: PrefixSeparator) => {
+      const curAlbum = albumRef.current;
+      if (!curAlbum || orderedIds.length === 0) return;
+
+      const byId = new Map(curAlbum.images.map((i) => [i.id, i]));
+      const ordered = orderedIds
+        .map((id) => byId.get(id))
+        .filter((x): x is AlbumImageInfo => Boolean(x));
+      if (ordered.length === 0) return;
+
+      const desiredNames = addPrefix
+        ? ensureUniqueFileNames(
+            ordered.map((img, idx) =>
+              buildPrefixedName(img.fileName, idx, ordered.length, separator)
+            )
+          )
+        : ordered.map((img) => img.fileName);
+
+      setIsApplyingOrder(true);
+      try {
+        const res = await window.electronAPI.reorderImages(
+          ordered.map((img, idx) => ({
+            id: img.id,
+            filePath: img.filePath,
+            newFileName: desiredNames[idx],
+          }))
+        );
+        if (!res.ok) {
+          const msg = `Lỗi sắp xếp: ${res.error ?? 'Không rõ nguyên nhân'}`;
+          pushToast('error', msg);
+          window.electronAPI.sendGallerySync({ type: 'gallery:applied', ok: false, message: msg });
+          return;
+        }
+
+        const renameMap = new Map(res.renamed.map((r) => [r.id, r]));
+        const prevCurrentId = curAlbum.images[currentIndexRef.current]?.id ?? null;
+        const nextImages = ordered.map((img) => {
+          const r = renameMap.get(img.id);
+          if (!r) return img;
+          return {
+            ...img,
+            filePath: r.newFilePath,
+            fileName: r.newFileName,
+          };
+        });
+
+        const changedCount = res.renamed.filter(
+          (r) => r.oldFilePath !== r.newFilePath || byId.get(r.id)?.fileName !== r.newFileName
+        ).length;
+
+        setAlbum((prev) => (prev ? { ...prev, images: nextImages } : prev));
+        setEditStates((prev) => {
+          const next = { ...prev };
+          for (const r of res.renamed) {
+            const oldImg = byId.get(r.id);
+            if (oldImg && (r.oldFilePath !== r.newFilePath || oldImg.fileName !== r.newFileName)) {
+              const st = next[r.id];
+              if (st) next[r.id] = { ...st, fileVersion: st.fileVersion + 1 };
+            }
+          }
+          return next;
+        });
+
+        if (prevCurrentId) {
+          const nextIdx = nextImages.findIndex((i) => i.id === prevCurrentId);
+          if (nextIdx >= 0) setCurrentIndex(nextIdx);
+        }
+
+        const msg =
+          changedCount > 0
+            ? `Đã sắp xếp ${nextImages.length} ảnh & đổi tên ${changedCount} file.`
+            : `Đã cập nhật thứ tự ${nextImages.length} ảnh.`;
+        pushToast('success', msg);
+        window.electronAPI.sendGallerySync({ type: 'gallery:applied', ok: true, message: msg });
+      } finally {
+        setIsApplyingOrder(false);
+      }
+    },
+    [pushToast]
+  );
+
+  // Sync live album state to any open standalone Gallery window
+  useEffect(() => {
+    window.electronAPI.sendGallerySync({
+      type: 'gallery:state',
+      folderName: album?.folderName ?? '',
+      items: galleryItems,
+      currentId: album?.images[currentIndex]?.id ?? null,
+    });
+  }, [album, galleryItems, currentIndex]);
+
+  const handleOpenGalleryWindow = useCallback(async () => {
+    await window.electronAPI.openGalleryWindow();
+    setShowGallery(false);
+  }, []);
+
+  const handleRemoveImageFromAlbum = useCallback(
+    (targetIdx: number, notify = true) => {
+      const curAlbum = albumRef.current;
+      if (!curAlbum) return;
+      const target = curAlbum.images[targetIdx];
+      if (!target) return;
+
+      const remaining = curAlbum.images.filter((_, i) => i !== targetIdx);
+      setAlbum((prev) => (prev ? { ...prev, images: remaining } : prev));
+      setEditStates((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+      setIsInlineEditing(false);
+      setSelectedLayerId(null);
+      setCurrentIndex((prevIdx) => {
+        if (remaining.length === 0) return 0;
+        if (targetIdx < prevIdx) return prevIdx - 1;
+        return Math.min(prevIdx, remaining.length - 1);
+      });
+      if (notify) {
+        pushToast('info', `Đã bỏ ${target.fileName} khỏi album.`);
+      }
+    },
+    [pushToast]
+  );
+
+  const handleDeleteImageFile = useCallback(
+    async (targetIdx: number) => {
+      const curAlbum = albumRef.current;
+      if (!curAlbum) return;
+      const target = curAlbum.images[targetIdx];
+      if (!target) return;
+
+      const res = await window.electronAPI.deleteImageFile(target.filePath);
+      if (!res.ok) {
+        pushToast('error', `Không xoá được ${target.fileName}: ${res.error}`);
+        return;
+      }
+      handleRemoveImageFromAlbum(targetIdx, false);
+      pushToast('success', `Đã xoá ảnh ${target.fileName}.`);
+    },
+    [handleRemoveImageFromAlbum, pushToast]
+  );
+
+  const handleAddImagesToAlbum = useCallback(
+    async (files: FileList) => {
+      const curAlbum = albumRef.current;
+      if (!curAlbum || !files || files.length === 0) return;
+
+      let added: AlbumImageInfo[] = [];
+      if (typeof window.electronAPI.addBrowserFilesToAlbum === 'function') {
+        added = await window.electronAPI.addBrowserFilesToAlbum(Array.from(files));
+      } else {
+        const paths = Array.from(files)
+          .map((f) => window.electronAPI.getPathForFile(f))
+          .filter(Boolean);
+        if (paths.length > 0) {
+          added = await window.electronAPI.addImagesToAlbum(paths);
+        }
+      }
+
+      if (added.length === 0) {
+        pushToast('info', 'Không có ảnh mới hợp lệ (JPG, PNG, WEBP) để thêm vào album.');
+        return;
+      }
+
+      const firstNewIndex = curAlbum.images.length;
+      setAlbum((prev) =>
+        prev ? { ...prev, images: [...prev.images, ...added] } : prev
+      );
+      setEditStates((prev) => {
+        const next = { ...prev };
+        for (const img of added) {
+          if (!next[img.id]) next[img.id] = createEmptyEditState();
+        }
+        return next;
+      });
+      setFilter('all');
+      setCurrentIndex(firstNewIndex);
+      setSelectedLayerId(null);
+      setIsInlineEditing(false);
+      pushToast('success', `Đã thêm ${added.length} ảnh vào album.`);
+    },
+    [pushToast]
+  );
+
   const handleDropFiles = useCallback(
     async (files: FileList) => {
       const first = files[0];
@@ -1025,6 +1310,69 @@ export default function App() {
     [saveImageAtIndex]
   );
 
+  const handleRotateImageById = useCallback(
+    (imageId: string, delta: -90 | 90) => {
+      const cur = ensureEditState(imageId);
+      const nextRot = ((((cur.transform.rotate90 + delta) % 360) + 360) % 360) as 0 | 90 | 180 | 270;
+      const nextTransform: ImageTransform = {
+        ...cur.transform,
+        rotate90: nextRot,
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+      };
+      commitLayersWithHistory(
+        imageId,
+        cur.layers,
+        undefined,
+        delta < 0 ? 'Xoay trái 90°' : 'Xoay phải 90°',
+        'crop',
+        cur.adjustments,
+        nextTransform
+      );
+    },
+    [ensureEditState, commitLayersWithHistory]
+  );
+
+  useEffect(() => {
+    const unsub = window.electronAPI.onGallerySync((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'gallery:request-state') {
+        const curAlbum = albumRef.current;
+        const curImages = curAlbum?.images ?? [];
+        window.electronAPI.sendGallerySync({
+          type: 'gallery:state',
+          folderName: curAlbum?.folderName ?? '',
+          items: curImages.map((img) => {
+            const st = editStatesRef.current[img.id];
+            const version = st?.fileVersion ?? 1;
+            return {
+              id: img.id,
+              filePath: img.filePath,
+              fileName: img.fileName,
+              ext: img.ext,
+              sizeBytes: img.sizeBytes,
+              status: st?.status ?? 'untouched',
+              fileVersion: version,
+              thumbUrl: buildAlbumImageUrl(img.filePath, version, false),
+              rotate90: st?.transform.rotate90 ?? 0,
+            };
+          }),
+          currentId: curImages[currentIndexRef.current]?.id ?? null,
+        });
+      } else if (msg.type === 'gallery:apply-order') {
+        handleApplyGalleryOrder(msg.orderedIds, msg.addPrefix, msg.separator);
+      } else if (msg.type === 'gallery:select-image') {
+        const curAlbum = albumRef.current;
+        const idx = curAlbum?.images.findIndex((i) => i.id === msg.imageId) ?? -1;
+        if (idx >= 0) {
+          navigateToIndex(idx);
+        }
+      } else if (msg.type === 'gallery:rotate-image') {
+        handleRotateImageById(msg.imageId, msg.delta);
+      }
+    });
+    return unsub;
+  }, [handleApplyGalleryOrder, handleRotateImageById, navigateToIndex]);
+
   const handlePrev = useCallback(() => {
     navigateToIndex(currentIndexRef.current - 1);
   }, [navigateToIndex]);
@@ -1033,38 +1381,76 @@ export default function App() {
     navigateToIndex(currentIndexRef.current + 1);
   }, [navigateToIndex]);
 
-  const handleSaveAndNext = useCallback(async () => {
+  const handleSaveAsAlbum = useCallback(async () => {
     const curAlbum = albumRef.current;
-    if (!curAlbum || isSavingRef.current) return;
-    const idx = currentIndexRef.current;
-    const img = curAlbum.images[idx];
-    if (!img) return;
-    const st = editStatesRef.current[img.id];
+    if (!curAlbum || curAlbum.images.length === 0 || isSavingRef.current) return;
 
-    if (st && (st.status === 'dirty' || (st.layers.length > 0 && st.status !== 'saved'))) {
-      setIsSaving(true);
-      let ok = false;
-      try {
-        ok = await saveImageAtIndex(idx, true);
-      } finally {
-        setIsSaving(false);
+    let dest: { folderPath: string; folderName: string } | null = null;
+    try {
+      dest = await window.electronAPI.chooseExportFolder();
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Không chọn được thư mục lưu.');
+      return;
+    }
+    if (!dest) return;
+
+    setIsSaving(true);
+    let okCount = 0;
+    const total = curAlbum.images.length;
+    try {
+      for (let i = 0; i < total; i += 1) {
+        const img = curAlbum.images[i];
+        const st = editStatesRef.current[img.id];
+        pushToast('info', `Đang lưu Save As ${i + 1}/${total}: ${img.fileName}`);
+
+        const hasColor = Boolean(st && !isDefaultAdjustments(st.adjustments));
+        const hasTransform = Boolean(st && !isDefaultTransform(st.transform));
+        const hasEdits = Boolean(st && (st.layers.length > 0 || hasColor || hasTransform));
+
+        if (!hasEdits || !st) {
+          const copyRes = await window.electronAPI.saveImageCopy({
+            targetDir: dest.folderPath,
+            fileName: img.fileName,
+            sourceFilePath: img.filePath,
+          });
+          if (copyRes.ok) okCount += 1;
+          continue;
+        }
+
+        const rendered = await renderAndEncodeImage(
+          img.filePath,
+          img.ext,
+          st.hasSessionBackup,
+          st.layers,
+          settingsRef.current.jpegQuality,
+          st.adjustments,
+          st.transform
+        );
+        if (!rendered.ok) continue;
+
+        const saveRes = await window.electronAPI.saveImageCopy({
+          targetDir: dest.folderPath,
+          fileName: img.fileName,
+          sourceFilePath: img.filePath,
+          mimeType: rendered.mimeType,
+          data: rendered.data,
+          layers: st.layers,
+          adjustments: hasColor ? st.adjustments : undefined,
+          transform: hasTransform ? st.transform : undefined,
+          keepEditableBackup: settingsRef.current.keepEditableBackup,
+        });
+        if (saveRes.ok) okCount += 1;
       }
-      if (!ok) return;
-      if (idx < curAlbum.images.length - 1) {
-        pushToast('success', `Đã lưu ${img.fileName} → Ảnh ${idx + 2}/${curAlbum.images.length}`);
+
+      if (okCount === total) {
+        pushToast('success', `Đã lưu Save As ${okCount} ảnh vào "${dest.folderName}"`);
       } else {
-        pushToast('success', `Đã lưu ${img.fileName} — Đã đến ảnh cuối album!`);
+        pushToast('error', `Đã lưu ${okCount}/${total} ảnh vào "${dest.folderName}" (một số ảnh bị lỗi).`);
       }
+    } finally {
+      setIsSaving(false);
     }
-
-    if (idx < curAlbum.images.length - 1) {
-      setIsInlineEditing(false);
-      setCurrentIndex(idx + 1);
-      const nextImg = curAlbum.images[idx + 1];
-      const nextLayers = editStatesRef.current[nextImg.id]?.layers ?? [];
-      setSelectedLayerId(nextLayers.length > 0 ? nextLayers[nextLayers.length - 1].id : null);
-    }
-  }, [saveImageAtIndex, pushToast]);
+  }, [pushToast]);
 
   const focusTextInputSoon = useCallback(() => {
     window.setTimeout(() => {
@@ -1258,6 +1644,40 @@ export default function App() {
     },
     [ensureEditState, commitLayersWithHistory]
   );
+
+  const handleCopyLayer = useCallback(
+    (layerId?: string) => {
+      const img = albumRef.current?.images[currentIndexRef.current];
+      if (!img) return;
+      const cur = editStatesRef.current[img.id];
+      const targetId = layerId ?? selectedLayerId;
+      const target = cur?.layers.find((l) => l.id === targetId);
+      if (!target) return;
+      setClipboardLayer({
+        ...target,
+        stroke: { ...target.stroke },
+        shadow: { ...target.shadow },
+        background: { ...target.background },
+      });
+      pushToast('info', 'Đã sao chép lớp chữ (Ctrl+V để dán).');
+    },
+    [selectedLayerId, pushToast]
+  );
+
+  const handlePasteLayer = useCallback(() => {
+    const img = albumRef.current?.images[currentIndexRef.current];
+    if (!img || !clipboardLayer) return;
+    const cur = ensureEditState(img.id);
+    const pasted: TextLayer = {
+      ...clipboardLayer,
+      id: createLayerId(),
+      stroke: { ...clipboardLayer.stroke },
+      shadow: { ...clipboardLayer.shadow },
+      background: { ...clipboardLayer.background },
+    };
+    commitLayersWithHistory(img.id, [...cur.layers, pasted], cur.layers);
+    setSelectedLayerId(pasted.id);
+  }, [clipboardLayer, ensureEditState, commitLayersWithHistory]);
 
   const handleMoveLayerOrder = useCallback(
     (layerId: string, dir: 'up' | 'down') => {
@@ -1535,24 +1955,9 @@ export default function App() {
     (delta: -90 | 90) => {
       const img = albumRef.current?.images[currentIndexRef.current];
       if (!img) return;
-      const cur = ensureEditState(img.id);
-      const nextRot = (((cur.transform.rotate90 + delta) % 360) + 360) % 360 as 0 | 90 | 180 | 270;
-      const nextTransform: ImageTransform = {
-        ...cur.transform,
-        rotate90: nextRot,
-        crop: { x: 0, y: 0, w: 1, h: 1 },
-      };
-      commitLayersWithHistory(
-        img.id,
-        cur.layers,
-        undefined,
-        delta < 0 ? 'Xoay trái 90°' : 'Xoay phải 90°',
-        'crop',
-        cur.adjustments,
-        nextTransform
-      );
+      handleRotateImageById(img.id, delta);
     },
-    [ensureEditState, commitLayersWithHistory]
+    [handleRotateImageById]
   );
 
   const handleFlip = useCallback(
@@ -1761,25 +2166,14 @@ export default function App() {
 
   // Global keyboard shortcuts tuned for rapid 50-100 photo editing
   useEffect(() => {
-    let pendingCtrlAltLeft = false;
-
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showSettings || showShortcuts || pendingAction) {
-        pendingCtrlAltLeft = false;
+      if (showSettings || showShortcuts || pendingAction || deleteImageIdx !== null) {
         if (e.key === 'Escape' && !pendingAction) {
           setShowSettings(false);
           setShowShortcuts(false);
+          setDeleteImageIdx(null);
         }
         return;
-      }
-
-      // Track clean Ctrl + Left Alt tap (only triggers Prev on release if no other key was pressed)
-      if (e.code === 'AltLeft' && e.ctrlKey && !e.shiftKey && !e.metaKey && !e.repeat) {
-        pendingCtrlAltLeft = true;
-        return;
-      }
-      if (pendingCtrlAltLeft && e.code !== 'AltLeft' && e.code !== 'ControlLeft' && e.code !== 'ControlRight') {
-        pendingCtrlAltLeft = false;
       }
 
       const mod = e.ctrlKey || e.metaKey;
@@ -1792,14 +2186,6 @@ export default function App() {
       }
 
       // Always-active Ctrl shortcuts
-      if (mod && (e.code === 'Space' || e.key === 'Enter')) {
-        e.preventDefault();
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        setIsInlineEditing(false);
-        handleSaveAndNext();
-        return;
-      }
-
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -1807,17 +2193,6 @@ export default function App() {
         } else {
           handleSaveCurrent();
         }
-        return;
-      }
-
-      if (mod && e.key === 'ArrowRight') {
-        e.preventDefault();
-        handleNext();
-        return;
-      }
-      if (mod && e.key === 'ArrowLeft') {
-        e.preventDefault();
-        handlePrev();
         return;
       }
 
@@ -1848,48 +2223,21 @@ export default function App() {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'd' && selectedLayerId) {
-        e.preventDefault();
-        handleDuplicateLayer(selectedLayerId);
-        return;
-      }
-
       if (mod && e.key.toLowerCase() === 'c' && selectedLayer) {
         e.preventDefault();
-        setClipboardLayer({
-          ...selectedLayer,
-          stroke: { ...selectedLayer.stroke },
-          shadow: { ...selectedLayer.shadow },
-          background: { ...selectedLayer.background },
-        });
-        pushToast('info', 'Đã sao chép lớp chữ (Ctrl+V để dán).');
+        handleCopyLayer(selectedLayer.id);
         return;
       }
 
       if (mod && e.key.toLowerCase() === 'v' && clipboardLayer && currentImage) {
         e.preventDefault();
-        const cur = ensureEditState(currentImage.id);
-        const pasted: TextLayer = {
-          ...clipboardLayer,
-          id: createLayerId(),
-          stroke: { ...clipboardLayer.stroke },
-          shadow: { ...clipboardLayer.shadow },
-          background: { ...clipboardLayer.background },
-        };
-        commitLayersWithHistory(currentImage.id, [...cur.layers, pasted], cur.layers);
-        setSelectedLayerId(pasted.id);
+        handlePasteLayer();
         return;
       }
 
       if (e.key.toLowerCase() === 't' && !mod && !e.altKey && currentImage) {
         e.preventDefault();
         handleAddText();
-        return;
-      }
-
-      if (e.key.toLowerCase() === 'c' && !mod && !e.altKey && currentImage) {
-        e.preventDefault();
-        handleInsertNextUncheckedText();
         return;
       }
 
@@ -1905,21 +2253,17 @@ export default function App() {
         return;
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedLayerId) {
-        e.preventDefault();
-        handleDeleteLayer(selectedLayerId);
-        return;
-      }
-
-      if (e.key === 'PageUp') {
-        e.preventDefault();
-        handlePrev();
-        return;
-      }
-      if (e.key === 'PageDown') {
-        e.preventDefault();
-        handleNext();
-        return;
+      if (e.key === 'Delete' && !mod && !e.altKey) {
+        if (selectedLayerId) {
+          e.preventDefault();
+          handleDeleteLayer(selectedLayerId);
+          return;
+        }
+        if (currentImage) {
+          e.preventDefault();
+          setDeleteImageIdx(currentIndexRef.current);
+          return;
+        }
       }
 
       if (
@@ -1927,6 +2271,8 @@ export default function App() {
           e.key === 'ArrowRight' ||
           e.key === 'ArrowUp' ||
           e.key === 'ArrowDown') &&
+        !mod &&
+        !e.altKey &&
         currentImage
       ) {
         e.preventDefault();
@@ -1959,49 +2305,33 @@ export default function App() {
       }
     };
 
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'AltLeft' && pendingCtrlAltLeft) {
-        pendingCtrlAltLeft = false;
-        e.preventDefault();
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        setIsInlineEditing(false);
-        handlePrev();
-      } else if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
-        pendingCtrlAltLeft = false;
-      }
-    };
-
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
     };
   }, [
     showSettings,
     showShortcuts,
     pendingAction,
+    deleteImageIdx,
     selectedLayerId,
     selectedLayer,
     clipboardLayer,
     currentImage,
     currentLayers,
-    ensureEditState,
-    commitLayersWithHistory,
-    handleSaveAndNext,
+    handleCopyLayer,
+    handlePasteLayer,
     handleSaveAllDirty,
     handleSaveCurrent,
     handleNext,
     handlePrev,
     handleUndo,
     handleRedo,
-    handleDuplicateLayer,
     handleAddText,
     handleInsertNextUncheckedText,
     handleDeleteLayer,
     handleUpdateLayer,
     requestOpenAlbum,
-    pushToast,
   ]);
 
   const canUndo = Boolean(currentEditState && currentEditState.historyIndex > 0);
@@ -2153,6 +2483,14 @@ export default function App() {
               >
                 <PanelRight size={13.5} />
               </button>
+              <button
+                type="button"
+                className={`tb-icon-btn ${!filmstripCollapsed ? 'is-active' : ''}`}
+                onClick={() => setFilmstripCollapsed((v) => !v)}
+                title={filmstripCollapsed ? 'Hiện thanh ảnh thu nhỏ' : 'Ẩn thanh ảnh để xem ảnh lớn hơn'}
+              >
+                <PanelBottom size={13.5} />
+              </button>
             </>
           )}
 
@@ -2201,12 +2539,12 @@ export default function App() {
               <button
                 type="button"
                 className="tb-action-btn is-primary"
-                disabled={isSaving || !currentImage}
-                onClick={handleSaveAndNext}
-                title="Lưu trực tiếp & sang ảnh tiếp theo (Ctrl+Space hoặc Ctrl+Enter)"
+                disabled={isSaving || !album || album.images.length === 0}
+                onClick={handleSaveAsAlbum}
+                title="Lưu toàn bộ album sang một thư mục khác (Save As)"
               >
-                <SkipForward size={12.5} />
-                <span>Lưu & Tiếp</span>
+                <FolderOutput size={12.5} />
+                <span>Save As</span>
               </button>
             </>
           )}
@@ -2275,8 +2613,16 @@ export default function App() {
               cropAspectRatio={cropAspectRatio}
               onUpdateCropLive={handleUpdateCropLive}
               onCommitCropHistory={handleCommitCropHistory}
-              onZoomChange={setZoom}
               onSelectLayer={setSelectedLayerId}
+              canPaste={Boolean(clipboardLayer)}
+              onAddText={handleAddText}
+              onInsertNextText={handleInsertNextUncheckedText}
+              onSaveCurrent={handleSaveCurrent}
+              onCopyLayer={handleCopyLayer}
+              onPasteLayer={handlePasteLayer}
+              onDuplicateLayer={handleDuplicateLayer}
+              onDeleteLayer={handleDeleteLayer}
+              onMoveLayerOrder={handleMoveLayerOrder}
               onUpdateLayerLive={updateCurrentLayerLive}
               onCommitHistory={handleCommitHistory}
               onStartInlineEdit={(id) => {
@@ -2366,24 +2712,25 @@ export default function App() {
       </div>
 
       {/* Bottom Filmstrip */}
-      {album && (
+      {album && !filmstripCollapsed && (
         <Filmstrip
           images={images}
           filteredIndices={filteredIndices}
           editStates={editStates}
           currentIndex={currentIndex}
           filter={filter}
-          collapsed={filmstripCollapsed}
           height={layout.filmstripHeight}
           onHeightChange={(h) => setLayout((p) => ({ ...p, filmstripHeight: h }))}
           onResetHeight={() =>
             setLayout((p) => ({ ...p, filmstripHeight: DEFAULT_LAYOUT.filmstripHeight }))
           }
-          onToggleCollapse={() => setFilmstripCollapsed((v) => !v)}
           onFilterChange={setFilter}
           onSelectIndex={navigateToIndex}
-          onPrev={handlePrev}
-          onNext={handleNext}
+          onDropFiles={handleAddImagesToAlbum}
+          onRemoveFromAlbum={(idx) => handleRemoveImageFromAlbum(idx, true)}
+          onRequestDeleteImage={(idx) => setDeleteImageIdx(idx)}
+          onOpenGallery={() => setShowGallery(true)}
+          onOpenVideoMaker={() => setShowVideoMaker(true)}
         />
       )}
 
@@ -2482,6 +2829,55 @@ export default function App() {
         />
       )}
       {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
+      {showVideoMaker && album && (
+        <VideoMaker
+          mode="inline"
+          folderName={album.folderName}
+          photos={videoPhotoSources}
+          onPopOut={handleOpenVideoWindow}
+          onClose={() => setShowVideoMaker(false)}
+        />
+      )}
+      {showGallery && album && (
+        <GallerySorter
+          mode="inline"
+          folderName={album.folderName}
+          items={galleryItems}
+          currentId={currentImage?.id ?? null}
+          isApplying={isApplyingOrder}
+          onApply={handleApplyGalleryOrder}
+          onSelectImage={(imageId) => {
+            const idx = album.images.findIndex((i) => i.id === imageId);
+            if (idx >= 0) navigateToIndex(idx);
+            setShowGallery(false);
+          }}
+          onRotateImage={handleRotateImageById}
+          onPopOut={handleOpenGalleryWindow}
+          onClose={() => setShowGallery(false)}
+        />
+      )}
+      {deleteImageIdx !== null && album && album.images[deleteImageIdx] && (() => {
+        const target = album.images[deleteImageIdx];
+        const st = editStates[target.id];
+        return (
+          <DeleteImageModal
+            fileName={target.fileName}
+            imageUrl={buildAlbumImageUrl(target.filePath, st?.fileVersion ?? 1, false)}
+            indexLabel={`Ảnh ${deleteImageIdx + 1} / ${album.images.length}`}
+            onCancel={() => setDeleteImageIdx(null)}
+            onRemoveFromAlbum={() => {
+              const idx = deleteImageIdx;
+              setDeleteImageIdx(null);
+              handleRemoveImageFromAlbum(idx, true);
+            }}
+            onDeleteFile={async () => {
+              const idx = deleteImageIdx;
+              setDeleteImageIdx(null);
+              await handleDeleteImageFile(idx);
+            }}
+          />
+        );
+      })()}
       {pendingAction && (
         <UnsavedDialog
           dirtyCount={dirtyIndices.length}

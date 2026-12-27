@@ -1,4 +1,13 @@
-import { AlbumImageInfo, AlbumLoadResult, ElectronAPI, SavedEditRecord, WorkspaceRecord } from '../types';
+import {
+  AlbumImageInfo,
+  AlbumLoadResult,
+  ElectronAPI,
+  GallerySyncMessage,
+  ReorderImagesItem,
+  SavedEditRecord,
+  VideoSyncMessage,
+  WorkspaceRecord,
+} from '../types';
 import { extractEmbeddedEdit, getCleanOriginalBytes, packEmbeddedEdit } from './acsContainer';
 import { RECOMMENDED_VI_FONTS } from './defaults';
 
@@ -24,6 +33,8 @@ interface FileSystemDirectoryHandleLike {
   kind: 'directory';
   name: string;
   values: () => AsyncIterable<FileSystemFileHandleLike | FileSystemDirectoryHandleLike>;
+  getFileHandle?: (name: string, options?: { create?: boolean }) => Promise<FileSystemFileHandleLike>;
+  removeEntry?: (name: string) => Promise<void>;
   queryPermission?: (opts: { mode: 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
   requestPermission?: (opts: { mode: 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
 }
@@ -32,7 +43,25 @@ const webBlobUrls = new Map<string, string>();
 const webBlobs = new Map<string, Blob>();
 const webBackupBlobs = new Map<string, Blob>();
 const webFileHandles = new Map<string, FileSystemFileHandleLike>();
+const webExportDirHandles = new Map<string, FileSystemDirectoryHandleLike>();
 let currentWebAlbum: AlbumLoadResult | null = null;
+let currentWebDirHandle: FileSystemDirectoryHandleLike | null = null;
+let webGalleryChannel: BroadcastChannel | null = null;
+function getWebGalleryChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!webGalleryChannel) {
+    webGalleryChannel = new BroadcastChannel('hado-gallery-sync');
+  }
+  return webGalleryChannel;
+}
+let webVideoChannel: BroadcastChannel | null = null;
+function getWebVideoChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!webVideoChannel) {
+    webVideoChannel = new BroadcastChannel('hado-video-sync');
+  }
+  return webVideoChannel;
+}
 
 const WEB_WORKSPACES_KEY = 'hado:workspaces:v1';
 const IDB_NAME = 'hado-album-handles';
@@ -235,6 +264,7 @@ async function readDirectoryHandle(
   }
   const result = await loadFilesIntoAlbum(dirHandle.name, entries);
   if (result) {
+    currentWebDirHandle = dirHandle;
     await saveDirHandle(result.folderPath.toLowerCase(), dirHandle);
   }
   return result;
@@ -305,6 +335,312 @@ export function installWebFallbackIfNeeded(): void {
 
   const shim: ElectronAPI = {
     openAlbumDialog: () => pickLocalImagesInBrowser(),
+    addImagesToAlbum: async () => [],
+    reorderImages: async (items: ReorderImagesItem[]) => {
+      if (!currentWebAlbum) {
+        return { ok: false, renamed: [], error: 'Chưa mở album để sắp xếp.' };
+      }
+      try {
+        // CRITICAL: Read EVERY file's raw bytes into independent in-memory Blobs BEFORE
+        // touching any file on disk! Otherwise, calling removeEntry() invalidates the
+        // live File handle backing oldBlob and causes NotFoundError / empty files.
+        const staged: Array<{
+          item: ReorderImagesItem;
+          newPath: string;
+          memBlob: Blob | null;
+          memBytes: Uint8Array | null;
+          memBackup: Blob | null;
+          mimeType: string;
+          oldHandle?: FileSystemFileHandleLike;
+          oldFileName: string;
+          changed: boolean;
+        }> = [];
+
+        for (const item of items) {
+          const oldImg = currentWebAlbum.images.find((i) => i.id === item.id);
+          const oldFileName = oldImg?.fileName ?? item.filePath.split('/').pop() ?? item.newFileName;
+          const newPath = `${currentWebAlbum.folderPath}/${item.newFileName}`;
+          const changed = item.filePath !== newPath || oldFileName !== item.newFileName;
+
+          const srcBlob = webBlobs.get(item.filePath);
+          let memBytes: Uint8Array | null = null;
+          let memBlob: Blob | null = null;
+          let mimeType = 'image/jpeg';
+
+          if (srcBlob) {
+            mimeType = srcBlob.type || mimeType;
+            if (changed) {
+              const ab = await srcBlob.arrayBuffer();
+              if (ab.byteLength === 0) {
+                return {
+                  ok: false,
+                  renamed: [],
+                  error: `File "${oldFileName}" đang trống hoặc không đọc được dữ liệu (0 byte). Đã huỷ đổi tên để tránh mất ảnh.`,
+                };
+              }
+              memBytes = new Uint8Array(ab);
+              memBlob = new Blob([ab], { type: mimeType });
+            } else {
+              memBlob = srcBlob;
+            }
+          } else if (changed) {
+            return {
+              ok: false,
+              renamed: [],
+              error: `Không tìm thấy dữ liệu ảnh "${oldFileName}" trong bộ nhớ.`,
+            };
+          }
+
+          const srcBackup = webBackupBlobs.get(item.filePath);
+          let memBackup: Blob | null = null;
+          if (srcBackup) {
+            if (changed) {
+              const bab = await srcBackup.arrayBuffer();
+              memBackup = new Blob([new Uint8Array(bab)], { type: srcBackup.type || mimeType });
+            } else {
+              memBackup = srcBackup;
+            }
+          }
+
+          staged.push({
+            item,
+            newPath,
+            memBlob,
+            memBytes,
+            memBackup,
+            mimeType,
+            oldHandle: webFileHandles.get(item.filePath),
+            oldFileName,
+            changed,
+          });
+        }
+
+        // Write renamed files to disk folder if we have readwrite handle permission
+        const canDiskRename = Boolean(
+          currentWebDirHandle &&
+            typeof currentWebDirHandle.getFileHandle === 'function' &&
+            typeof currentWebDirHandle.removeEntry === 'function'
+        );
+
+        if (canDiskRename && currentWebDirHandle) {
+          const toRename = staged.filter((s) => s.changed && s.memBytes);
+          const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+          // Phase 1: write every changing file to a temp name and verify size > 0
+          const tmpWritten: Array<{ s: (typeof staged)[number]; tmpName: string }> = [];
+          try {
+            for (let i = 0; i < toRename.length; i++) {
+              const s = toRename[i];
+              const tmpName = `.acs-ren-${stamp}-${i}-${s.item.newFileName}`;
+              const fh = await currentWebDirHandle.getFileHandle!(tmpName, { create: true });
+              const w = await fh.createWritable();
+              await w.write(new Uint8Array(s.memBytes!));
+              await w.close();
+              const writtenFile = await fh.getFile();
+              if (writtenFile.size !== s.memBytes!.byteLength) {
+                throw new Error(`Ghi file tạm thất bại cho "${s.oldFileName}" (sai kích thước).`);
+              }
+              tmpWritten.push({ s, tmpName });
+            }
+          } catch (err) {
+            // Clean up any temp files created before failure; originals are completely untouched!
+            for (const { tmpName } of tmpWritten) {
+              await currentWebDirHandle.removeEntry!(tmpName).catch(() => {});
+            }
+            return {
+              ok: false,
+              renamed: [],
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+
+          // Phase 2: write final prefixed names from in-memory bytes and verify size BEFORE deleting anything
+          const finalWritten: Array<{
+            s: (typeof staged)[number];
+            tmpName: string;
+            finalHandle: FileSystemFileHandleLike;
+          }> = [];
+          // First delete old names only after Phase 1 backups are verified on disk
+          for (const { s } of tmpWritten) {
+            await currentWebDirHandle.removeEntry!(s.oldFileName).catch(() => {});
+          }
+          try {
+            for (const { s, tmpName } of tmpWritten) {
+              const fh = await currentWebDirHandle.getFileHandle!(s.item.newFileName, { create: true });
+              const w = await fh.createWritable();
+              await w.write(new Uint8Array(s.memBytes!));
+              await w.close();
+              const verified = await fh.getFile();
+              if (verified.size !== s.memBytes!.byteLength) {
+                throw new Error(`Ghi file mới thất bại cho "${s.item.newFileName}".`);
+              }
+              s.oldHandle = fh;
+              finalWritten.push({ s, tmpName, finalHandle: fh });
+            }
+          } catch (err) {
+            // Rollback failed final files only; keep temp files intact so user never loses data!
+            return {
+              ok: false,
+              renamed: [],
+              error: `Lỗi khi ghi file đổi tên (đã giữ file tạm .acs-ren-* để bảo vệ ảnh): ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            };
+          }
+
+          // Phase 3: ONLY delete temp files after EVERY final file is written and verified!
+          for (const { tmpName } of finalWritten) {
+            await currentWebDirHandle.removeEntry!(tmpName).catch(() => {});
+          }
+        }
+
+        // Collect old URLs to revoke AFTER new ones are registered
+        const oldUrlsToRevoke: string[] = [];
+        for (const s of staged) {
+          if (s.changed) {
+            const oldUrl = webBlobUrls.get(s.item.filePath);
+            if (oldUrl) {
+              oldUrlsToRevoke.push(oldUrl);
+              webBlobUrls.delete(s.item.filePath);
+            }
+            const oldBKey = `__backup__:${s.item.filePath}`;
+            const oldBUrl = webBlobUrls.get(oldBKey);
+            if (oldBUrl) {
+              oldUrlsToRevoke.push(oldBUrl);
+              webBlobUrls.delete(oldBKey);
+            }
+            webBlobs.delete(s.item.filePath);
+            webBackupBlobs.delete(s.item.filePath);
+            webFileHandles.delete(s.item.filePath);
+          }
+        }
+
+        const renamed: Array<{
+          id: string;
+          oldFilePath: string;
+          newFilePath: string;
+          newFileName: string;
+        }> = [];
+        for (const s of staged) {
+          if (s.memBlob) registerVirtualFile(s.newPath, s.memBlob, false);
+          if (s.memBackup) registerVirtualFile(s.newPath, s.memBackup, true);
+          if (s.oldHandle) webFileHandles.set(s.newPath, s.oldHandle);
+          renamed.push({
+            id: s.item.id,
+            oldFilePath: s.item.filePath,
+            newFilePath: s.newPath,
+            newFileName: s.item.newFileName,
+          });
+        }
+
+        // Revoke old URLs on next tick so currently-mounted <img> tags swap cleanly without flicker
+        window.setTimeout(() => {
+          for (const u of oldUrlsToRevoke) URL.revokeObjectURL(u);
+        }, 1000);
+
+        // Update currentWebAlbum.images in new order
+        const byId = new Map(currentWebAlbum.images.map((i) => [i.id, i]));
+        currentWebAlbum.images = renamed
+          .map((r) => {
+            const prev = byId.get(r.id);
+            if (!prev) return null;
+            return { ...prev, filePath: r.newFilePath, fileName: r.newFileName };
+          })
+          .filter((x): x is AlbumImageInfo => x !== null);
+
+        return { ok: true, renamed };
+      } catch (err) {
+        return {
+          ok: false,
+          renamed: [],
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+    openGalleryWindow: async () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('gallery', '1');
+      window.open(url.toString(), 'hado-album-gallery', 'width=1280,height=820');
+    },
+    sendGallerySync: (msg: GallerySyncMessage) => {
+      getWebGalleryChannel()?.postMessage(msg);
+    },
+    onGallerySync: (cb: (msg: GallerySyncMessage) => void) => {
+      const ch = getWebGalleryChannel();
+      if (!ch) return () => {};
+      const handler = (ev: MessageEvent<GallerySyncMessage>) => {
+        cb(ev.data);
+      };
+      ch.addEventListener('message', handler);
+      return () => ch.removeEventListener('message', handler);
+    },
+    openVideoWindow: async () => {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('gallery');
+      url.searchParams.set('video', '1');
+      window.open(url.toString(), 'hado-video-maker', 'width=1360,height=860');
+    },
+    sendVideoSync: (msg: VideoSyncMessage) => {
+      getWebVideoChannel()?.postMessage(msg);
+    },
+    onVideoSync: (cb: (msg: VideoSyncMessage) => void) => {
+      const ch = getWebVideoChannel();
+      if (!ch) return () => {};
+      const handler = (ev: MessageEvent<VideoSyncMessage>) => {
+        cb(ev.data);
+      };
+      ch.addEventListener('message', handler);
+      return () => ch.removeEventListener('message', handler);
+    },
+    addBrowserFilesToAlbum: async (files: File[]) => {
+      if (!currentWebAlbum || !files || files.length === 0) return [];
+      const existingNames = new Set(currentWebAlbum.images.map((i) => i.fileName.toLowerCase()));
+      const added: AlbumImageInfo[] = [];
+
+      for (const file of files) {
+        if (!/\.(jpe?g|png|webp)$/i.test(file.name)) continue;
+        const dotIdx = file.name.lastIndexOf('.');
+        const base = dotIdx > 0 ? file.name.slice(0, dotIdx) : file.name;
+        const ext = dotIdx > 0 ? file.name.slice(dotIdx).toLowerCase() : '.jpg';
+
+        let candidate = file.name;
+        let counter = 1;
+        while (existingNames.has(candidate.toLowerCase())) {
+          candidate = `${base} (${counter})${ext}`;
+          counter += 1;
+        }
+        existingNames.add(candidate.toLowerCase());
+
+        const virtualPath = `${currentWebAlbum.folderPath}/${candidate}`;
+        registerVirtualFile(virtualPath, file);
+
+        // If we have readwrite folder permission on disk, write the new file straight into the album folder!
+        if (currentWebDirHandle && typeof currentWebDirHandle.getFileHandle === 'function') {
+          try {
+            const fh = await currentWebDirHandle.getFileHandle(candidate, { create: true });
+            const writable = await fh.createWritable();
+            await writable.write(file);
+            await writable.close();
+            webFileHandles.set(virtualPath, fh);
+          } catch {
+            // keep virtual blob even if disk write was denied
+          }
+        }
+
+        const info: AlbumImageInfo = {
+          id: `web-add-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${candidate}`,
+          filePath: virtualPath,
+          fileName: candidate,
+          ext,
+          sizeBytes: file.size,
+          modifiedMs: file.lastModified || Date.now(),
+        };
+        currentWebAlbum.images.push(info);
+        added.push(info);
+      }
+
+      return added;
+    },
     loadAlbumFolder: async (folderPath: string) => {
       // Restore persisted FileSystemDirectoryHandle directly from IndexedDB!
       const handle = await loadDirHandle(folderPath.toLowerCase());
@@ -377,6 +713,118 @@ export function installWebFallbackIfNeeded(): void {
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         };
+      }
+    },
+    chooseExportFolder: async () => {
+      const winAny = window as unknown as {
+        showDirectoryPicker?: (opts: { mode: 'readwrite' }) => Promise<FileSystemDirectoryHandleLike>;
+      };
+      if (typeof winAny.showDirectoryPicker !== 'function') {
+        throw new Error('Trình duyệt này không hỗ trợ chọn thư mục lưu trực tiếp. Hãy dùng Chrome hoặc Edge.');
+      }
+      try {
+        const dirHandle = await winAny.showDirectoryPicker({ mode: 'readwrite' });
+        const key = `web-export://${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        webExportDirHandles.set(key, dirHandle);
+        return { folderPath: key, folderName: dirHandle.name };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return null;
+        }
+        throw err;
+      }
+    },
+    saveImageCopy: async (req) => {
+      try {
+        const dirHandle = webExportDirHandles.get(req.targetDir);
+        if (!dirHandle || typeof dirHandle.getFileHandle !== 'function') {
+          return { ok: false, error: 'Chưa chọn thư mục lưu hợp lệ.' };
+        }
+        const safeName = req.fileName.replace(/[\\/]/g, '_');
+        let outBytes: Uint8Array;
+        const hasAnyEdit =
+          (Array.isArray(req.layers) && req.layers.length > 0) ||
+          Boolean(req.adjustments) ||
+          Boolean(req.transform);
+
+        if (!req.data) {
+          const srcBlob = webBlobs.get(req.sourceFilePath);
+          if (!srcBlob) {
+            return { ok: false, error: `Không tìm thấy dữ liệu ảnh gốc ${req.fileName}.` };
+          }
+          outBytes = new Uint8Array(await srcBlob.arrayBuffer());
+        } else {
+          const embedEditable = req.keepEditableBackup !== false;
+          const flatBytes = new Uint8Array(req.data);
+          const mimeType = req.mimeType || 'image/jpeg';
+
+          let cleanOriginal: Uint8Array | null = null;
+          if (embedEditable) {
+            if (webBackupBlobs.has(req.sourceFilePath)) {
+              cleanOriginal = new Uint8Array(await webBackupBlobs.get(req.sourceFilePath)!.arrayBuffer());
+            } else if (webBlobs.has(req.sourceFilePath)) {
+              const existing = new Uint8Array(await webBlobs.get(req.sourceFilePath)!.arrayBuffer());
+              cleanOriginal = getCleanOriginalBytes(existing);
+            }
+          }
+
+          outBytes =
+            embedEditable && cleanOriginal && hasAnyEdit
+              ? packEmbeddedEdit(
+                  flatBytes,
+                  cleanOriginal,
+                  mimeType,
+                  Array.isArray(req.layers) ? req.layers : [],
+                  req.adjustments,
+                  req.transform
+                )
+              : flatBytes;
+        }
+
+        const fileHandle = await dirHandle.getFileHandle(safeName, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(new Uint8Array(outBytes));
+        await writable.close();
+
+        return {
+          ok: true,
+          modifiedMs: Date.now(),
+          sizeBytes: outBytes.byteLength,
+          hasSessionBackup: req.keepEditableBackup !== false && hasAnyEdit,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+    deleteImageFile: async (filePath: string) => {
+      try {
+        const img = currentWebAlbum?.images.find((i) => i.filePath === filePath);
+        if (img && currentWebDirHandle && typeof currentWebDirHandle.removeEntry === 'function') {
+          await currentWebDirHandle.removeEntry(img.fileName);
+        }
+        const url = webBlobUrls.get(filePath);
+        if (url) {
+          URL.revokeObjectURL(url);
+          webBlobUrls.delete(filePath);
+        }
+        const backupKey = `__backup__:${filePath}`;
+        const backupUrl = webBlobUrls.get(backupKey);
+        if (backupUrl) {
+          URL.revokeObjectURL(backupUrl);
+          webBlobUrls.delete(backupKey);
+        }
+        webBlobs.delete(filePath);
+        webBackupBlobs.delete(filePath);
+        webFileHandles.delete(filePath);
+        if (currentWebAlbum) {
+          currentWebAlbum.images = currentWebAlbum.images.filter((i) => i.filePath !== filePath);
+        }
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
     restoreOriginalImage: async (filePath) => {

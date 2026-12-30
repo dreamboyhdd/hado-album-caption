@@ -4,6 +4,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   net,
   protocol,
   shell,
@@ -718,11 +719,111 @@ function createWindow() {
 }
 
 function registerProtocol() {
+const THUMB_CACHE_MAX = 320;
+const thumbCache = new Map<string, Buffer>();
+const inFlightThumbs = new Map<string, Promise<Buffer | null>>();
+
+function getCachedThumb(key: string): Buffer | null {
+  const hit = thumbCache.get(key);
+  if (!hit) return null;
+  // Promote to MRU position
+  thumbCache.delete(key);
+  thumbCache.set(key, hit);
+  return hit;
+}
+
+function setCachedThumb(key: string, buf: Buffer): void {
+  if (thumbCache.has(key)) thumbCache.delete(key);
+  thumbCache.set(key, buf);
+  while (thumbCache.size > THUMB_CACHE_MAX) {
+    const oldestKey = thumbCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    thumbCache.delete(oldestKey);
+  }
+}
+
+async function generateThumbnailBuffer(
+  servePath: string,
+  thumbSize: number,
+  preferFreshDecode: boolean
+): Promise<Buffer | null> {
+  try {
+    let img: Electron.NativeImage | null = null;
+    if (!preferFreshDecode) {
+      // Fast non-blocking OS thumbnail cache (respects EXIF orientation)
+      try {
+        const osThumb = await nativeImage.createThumbnailFromPath(servePath, {
+          width: thumbSize,
+          height: thumbSize,
+        });
+        if (osThumb && !osThumb.isEmpty()) {
+          img = osThumb;
+        }
+      } catch {
+        img = null;
+      }
+    }
+
+    if (!img || img.isEmpty()) {
+      const fileBuf = await fsp.readFile(servePath);
+      const full = nativeImage.createFromBuffer(fileBuf);
+      if (full.isEmpty()) return null;
+      const sz = full.getSize();
+      if (sz.width > thumbSize || sz.height > thumbSize) {
+        const opts =
+          sz.width >= sz.height
+            ? { width: thumbSize, quality: 'good' as const }
+            : { height: thumbSize, quality: 'good' as const };
+        img = full.resize(opts);
+      } else {
+        img = full;
+      }
+    }
+
+    const jpeg = img.toJPEG(80);
+    return jpeg.length > 0 ? jpeg : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getOrCreateThumb(
+  servePath: string,
+  mtimeMs: number,
+  sizeBytes: number,
+  thumbSize: number,
+  versionNum: number
+): Promise<Buffer | null> {
+  const key = `${normalizeKey(servePath)}|${mtimeMs}|${sizeBytes}|${thumbSize}|${versionNum}`;
+  const cached = getCachedThumb(key);
+  if (cached) return cached;
+
+  const existing = inFlightThumbs.get(key);
+  if (existing) return existing;
+
+  // If version > 1, image may have just been overwritten in-place; decode fresh bytes
+  // so Windows Shell thumbnail cache never serves a stale pre-caption preview.
+  const preferFreshDecode = versionNum > 1;
+  const task = generateThumbnailBuffer(servePath, thumbSize, preferFreshDecode)
+    .then((buf) => {
+      if (buf) setCachedThumb(key, buf);
+      return buf;
+    })
+    .finally(() => {
+      inFlightThumbs.delete(key);
+    });
+
+  inFlightThumbs.set(key, task);
+  return task;
+}
+
   protocol.handle('album-img', async (request) => {
     try {
       const url = new URL(request.url);
       const rawPath = url.searchParams.get('path');
       const preferBackup = url.searchParams.get('backup') === '1';
+      const thumbParam = Number(url.searchParams.get('thumb')) || 0;
+      const versionNum = Number(url.searchParams.get('v')) || 1;
       if (!rawPath) {
         return new Response('Missing path', { status: 400 });
       }
@@ -759,6 +860,28 @@ function registerProtocol() {
 
       if (!fs.existsSync(servePath)) {
         return new Response('Not found', { status: 404 });
+      }
+
+      // Serve fast cached JPEG thumbnail when requested by Gallery/Filmstrip
+      if (!preferBackup && thumbParam >= 64 && thumbParam <= 1024) {
+        const thumbSize = Math.round(thumbParam);
+        const stat = await fsp.stat(servePath);
+        const thumbBuf = await getOrCreateThumb(
+          servePath,
+          stat.mtimeMs,
+          stat.size,
+          thumbSize,
+          versionNum
+        );
+        if (thumbBuf) {
+          return new Response(new Uint8Array(thumbBuf), {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/jpeg',
+              'Cache-Control': 'private, max-age=3600',
+            },
+          });
+        }
       }
 
       const fileUrl = pathToFileURL(servePath).toString();

@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   Clock,
@@ -8,6 +10,8 @@ import {
   FolderUp,
   Image as ImageIcon,
   ImagePlus,
+  LayoutGrid,
+  List,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -18,6 +22,18 @@ import { formatRelativeTimeVi } from '../utils/thumbGenerator';
 
 type HubFilter = 'all' | 'edited' | 'unedited';
 type HubSort = 'recent' | 'name' | 'total' | 'edited';
+type HubViewMode = 'grid' | 'list';
+
+const HUB_VIEW_STORAGE_KEY = 'hado:hub-view-mode';
+
+function readInitialViewMode(): HubViewMode {
+  try {
+    const raw = window.localStorage.getItem(HUB_VIEW_STORAGE_KEY);
+    return raw === 'list' ? 'list' : 'grid';
+  } catch {
+    return 'grid';
+  }
+}
 
 interface WorkspaceHubProps {
   workspaces: WorkspaceRecord[];
@@ -50,9 +66,35 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<HubFilter>('all');
   const [sortMode, setSortMode] = useState<HubSort>('recent');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [viewMode, setViewMode] = useState<HubViewMode>(() => readInitialViewMode());
   const [sortOpen, setSortOpen] = useState(false);
   const sortRef = useRef<HTMLDivElement | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+
+  const handleViewModeChange = (next: HubViewMode) => {
+    setViewMode(next);
+    try {
+      window.localStorage.setItem(HUB_VIEW_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleColumnSort = (col: HubSort) => {
+    if (sortMode === col) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortMode(col);
+      setSortDir(col === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  const handleSelectSortOption = (opt: HubSort) => {
+    setSortMode(opt);
+    setSortDir(opt === 'name' ? 'asc' : 'desc');
+    setSortOpen(false);
+  };
 
   useEffect(() => {
     if (!sortOpen) return;
@@ -104,17 +146,18 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
     });
 
     const sorted = [...list];
+    const dir = sortDir === 'asc' ? 1 : -1;
     if (sortMode === 'name') {
-      sorted.sort((a, b) => a.folderName.localeCompare(b.folderName, 'vi', { numeric: true }));
+      sorted.sort((a, b) => a.folderName.localeCompare(b.folderName, 'vi', { numeric: true }) * dir);
     } else if (sortMode === 'total') {
-      sorted.sort((a, b) => (b.totalImages || 0) - (a.totalImages || 0));
+      sorted.sort((a, b) => ((a.totalImages || 0) - (b.totalImages || 0)) * dir);
     } else if (sortMode === 'edited') {
-      sorted.sort((a, b) => (b.editedCount || 0) - (a.editedCount || 0));
+      sorted.sort((a, b) => ((a.editedCount || 0) - (b.editedCount || 0)) * dir);
     } else {
-      sorted.sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
+      sorted.sort((a, b) => (a.lastOpenedMs - b.lastOpenedMs) * dir);
     }
     return sorted;
-  }, [workspaces, query, filterMode, sortMode]);
+  }, [workspaces, query, filterMode, sortMode, sortDir]);
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -339,10 +382,7 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                               type="button"
                               role="option"
                               aria-selected={active}
-                              onClick={() => {
-                                setSortMode(opt.id);
-                                setSortOpen(false);
-                              }}
+                              onClick={() => handleSelectSortOption(opt.id)}
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
@@ -400,6 +440,29 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                   />
                 </div>
               )}
+
+              {workspaces.length > 0 && (
+                <div className="gal-seg" role="group" aria-label="Chế độ hiển thị Workspace">
+                  <button
+                    type="button"
+                    className={`gal-seg-btn ${viewMode === 'grid' ? 'is-active' : ''}`}
+                    onClick={() => handleViewModeChange('grid')}
+                    title="Hiển thị dạng lưới"
+                  >
+                    <LayoutGrid size={13.5} />
+                    <span>Lưới</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gal-seg-btn ${viewMode === 'list' ? 'is-active' : ''}`}
+                    onClick={() => handleViewModeChange('list')}
+                    title="Hiển thị dạng danh sách (như Windows Explorer)"
+                  >
+                    <List size={13.5} />
+                    <span>Danh sách</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -429,6 +492,147 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                   <strong>Chữ sửa lại mãi mãi</strong>
                   <span>Lớp chữ & bản gốc được nhúng trực tiếp ngay trong từng file ảnh.</span>
                 </div>
+              </div>
+            </div>
+          ) : viewMode === 'list' ? (
+            <div className="ws-explorer-list" role="table" aria-label="Danh sách Workspace">
+              <div className="ws-exp-header" role="row">
+                <button
+                  type="button"
+                  className={`ws-exp-col-btn ${sortMode === 'name' ? 'is-sorted' : ''}`}
+                  onClick={() => handleColumnSort('name')}
+                  title="Sắp xếp theo tên thư mục"
+                >
+                  <span>Tên</span>
+                  {sortMode === 'name' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                </button>
+                <button
+                  type="button"
+                  className={`ws-exp-col-btn ${sortMode === 'recent' ? 'is-sorted' : ''}`}
+                  onClick={() => handleColumnSort('recent')}
+                  title="Sắp xếp theo thời gian mở"
+                >
+                  <span>Ngày mở</span>
+                  {sortMode === 'recent' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                </button>
+                <button
+                  type="button"
+                  className={`ws-exp-col-btn is-right ${sortMode === 'total' ? 'is-sorted' : ''}`}
+                  onClick={() => handleColumnSort('total')}
+                  title="Sắp xếp theo số lượng ảnh"
+                >
+                  <span>Số ảnh</span>
+                  {sortMode === 'total' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                </button>
+                <button
+                  type="button"
+                  className={`ws-exp-col-btn ${sortMode === 'edited' ? 'is-sorted' : ''}`}
+                  onClick={() => handleColumnSort('edited')}
+                  title="Sắp xếp theo tiến độ đã sửa"
+                >
+                  <span>Tiến độ</span>
+                  {sortMode === 'edited' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                </button>
+                <span className="ws-exp-col-label">Thư mục</span>
+                <span className="ws-exp-col-label" aria-hidden="true" />
+              </div>
+
+              <div className="ws-exp-body">
+                {filtered.map((ws) => {
+                  const thumb = ws.previewThumbs?.[0];
+                  const editedCount = ws.editedCount || 0;
+                  const pct =
+                    ws.totalImages > 0
+                      ? Math.min(100, Math.round((editedCount / ws.totalImages) * 100))
+                      : 0;
+                  const isLocal = !ws.folderPath.startsWith('web://');
+                  const displayPath = isLocal ? ws.folderPath : 'Trình duyệt (Web Workspace)';
+                  const exactDate = new Date(ws.lastOpenedMs).toLocaleString('vi-VN');
+
+                  return (
+                    <div
+                      key={ws.id}
+                      className="ws-exp-row"
+                      role="row"
+                      tabIndex={0}
+                      onClick={() => onOpenWorkspace(ws)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenWorkspace(ws);
+                        }
+                      }}
+                    >
+                      <div className="ws-exp-name-cell">
+                        <div className="ws-exp-thumb">
+                          {thumb ? (
+                            <img src={thumb} alt="" draggable={false} />
+                          ) : (
+                            <FolderOpen size={15} />
+                          )}
+                        </div>
+                        <div className="ws-exp-name-wrap">
+                          <span className="ws-exp-name" title={ws.folderName}>
+                            {ws.folderName}
+                          </span>
+                          <span className="ws-resume-pill ws-exp-resume">
+                            #{Math.min(ws.totalImages, Math.max(1, ws.lastIndex + 1))}
+                          </span>
+                        </div>
+                      </div>
+
+                      <span className="ws-exp-date" title={exactDate}>
+                        {formatRelativeTimeVi(ws.lastOpenedMs)}
+                      </span>
+
+                      <span className="ws-exp-count">
+                        {ws.totalImages} ảnh
+                      </span>
+
+                      <div className="ws-exp-progress">
+                        <div className="ws-progress-track ws-exp-track">
+                          <div className="ws-progress-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="ws-exp-pct">
+                          {editedCount}/{ws.totalImages}
+                        </span>
+                      </div>
+
+                      <span className="ws-exp-path" title={ws.folderPath}>
+                        {displayPath}
+                      </span>
+
+                      <div className="ws-exp-actions">
+                        {isLocal && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost btn-icon"
+                            style={{ width: 26, height: 26 }}
+                            title="Mở thư mục trong Windows Explorer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              window.electronAPI?.revealInExplorer?.(ws.folderPath);
+                            }}
+                          >
+                            <FolderOpen size={13} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost btn-icon ws-exp-remove"
+                          style={{ width: 26, height: 26 }}
+                          title="Xoá khỏi Workspace gần đây (không xoá file ảnh)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveWorkspace(ws.id);
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ) : (

@@ -8,6 +8,7 @@ import {
   ArrowUpDown,
   Check,
   ExternalLink,
+  FolderOpen,
   GripVertical,
   LayoutGrid,
   List,
@@ -78,6 +79,11 @@ const GRID_MIN_WIDTH: Record<GridSize, number> = {
   lg: 240,
 };
 
+function getGalleryThumbUrl(url: string, size = 480): string {
+  if (!url || !url.startsWith('album-img://')) return url;
+  return url.includes('?') ? `${url}&thumb=${size}` : `${url}?thumb=${size}`;
+}
+
 export const GallerySorter: React.FC<GallerySorterProps> = ({
   mode,
   folderName,
@@ -101,6 +107,11 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
   const [separator, setSeparator] = useState<PrefixSeparator>('_');
   const [orderedIds, setOrderedIds] = useState<string[]>(() => items.map((i) => i.id));
   const [activeDrag, setActiveDrag] = useState<ActiveDragVisual | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    item: GalleryItemSnapshot;
+  } | null>(null);
   const [applyPhase, setApplyPhase] = useState<'idle' | 'loading' | 'fading'>('idle');
   const wasApplyingRef = useRef(false);
   const applyTimersRef = useRef<number[]>([]);
@@ -150,11 +161,11 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
     return () => window.removeEventListener('keydown', onAlt);
   }, []);
 
-  // Allow Esc to close inline overlay (when not dragging)
+  // Allow Esc to close inline overlay (when not dragging or showing context menu)
   useEffect(() => {
     if (mode !== 'inline') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !dragSessionRef.current?.activated) {
+      if (e.key === 'Escape' && !dragSessionRef.current?.activated && !contextMenu) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -162,7 +173,48 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [mode, onClose]);
+  }, [mode, onClose, contextMenu]);
+
+  // Close right-click context menu on outside click, Escape, scroll, blur, or resize
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    };
+    const bodyEl = bodyRef.current;
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    bodyEl?.addEventListener('scroll', close, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('resize', close);
+      bodyEl?.removeEventListener('scroll', close);
+    };
+  }, [contextMenu]);
+
+  const handleOpenContextMenu = useCallback(
+    (item: GalleryItemSnapshot, e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const menuW = 220;
+      const menuH = 92;
+      setContextMenu({
+        x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
+        y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
+        item,
+      });
+    },
+    []
+  );
 
   const itemById = useMemo(() => {
     const m = new Map<string, GalleryItemSnapshot>();
@@ -514,20 +566,16 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
 
   // Preload thumbnails silently behind the frosted overlay so images reveal sharply with zero flicker
   const preloadCurrentImages = useCallback(async () => {
-    const urls = itemsRef.current.slice(0, 60).map((i) => i.thumbUrl).filter(Boolean);
+    const urls = itemsRef.current
+      .slice(0, 60)
+      .map((i) => getGalleryThumbUrl(i.thumbUrl))
+      .filter(Boolean);
     if (urls.length === 0) return;
     const tasks = urls.map(
       (url) =>
         new Promise<void>((resolve) => {
           const im = new Image();
-          im.decoding = 'async';
-          im.onload = () => {
-            if (typeof im.decode === 'function') {
-              im.decode().then(resolve, resolve);
-            } else {
-              resolve();
-            }
-          };
+          im.onload = () => resolve();
           im.onerror = () => resolve();
           im.src = url;
         })
@@ -818,11 +866,12 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
                   }`}
                   onPointerDown={(e) => handleItemPointerDown(item.id, e)}
                   onDoubleClick={() => onSelectImage(item.id)}
-                  title={`${item.fileName}\n→ ${newName}\n(Kéo thả để đổi vị trí • Double-click để sửa chữ)`}
+                  onContextMenu={(e) => handleOpenContextMenu(item, e)}
+                  title={`${item.fileName}\n→ ${newName}\n(Kéo thả để đổi vị trí • Double-click để sửa chữ • Chuột phải để mở thư mục)`}
                 >
                   <div className="gallery-card-thumb-wrap">
                     <img
-                      src={item.thumbUrl}
+                      src={getGalleryThumbUrl(item.thumbUrl)}
                       alt={item.fileName}
                       className={`gallery-card-thumb ${(item.rotate90 ?? 0) % 180 !== 0 ? 'is-rotated-odd' : ''}`}
                       style={
@@ -830,8 +879,6 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
                           ? { transform: `rotate(${item.rotate90}deg)` }
                           : undefined
                       }
-                      loading="lazy"
-                      decoding="async"
                       draggable={false}
                     />
                     <span className={`gallery-index-badge ${moved ? 'is-moved' : ''}`}>
@@ -924,6 +971,7 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
                   }`}
                   onPointerDown={(e) => handleItemPointerDown(item.id, e)}
                   onDoubleClick={() => onSelectImage(item.id)}
+                  onContextMenu={(e) => handleOpenContextMenu(item, e)}
                 >
                   <span className="gallery-row-grip" title="Kéo thả để sắp xếp">
                     <GripVertical size={14} />
@@ -932,7 +980,7 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
                     {String(idx + 1).padStart(pad, '0')}
                   </span>
                   <img
-                    src={item.thumbUrl}
+                    src={getGalleryThumbUrl(item.thumbUrl)}
                     alt={item.fileName}
                     className="gallery-row-thumb"
                     style={
@@ -940,8 +988,6 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
                         ? { transform: `rotate(${item.rotate90}deg)` }
                         : undefined
                     }
-                    loading="lazy"
-                    decoding="async"
                     draggable={false}
                   />
                   <div className="gallery-row-names">
@@ -1022,7 +1068,7 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
             <div className="gallery-card is-ghost-inner">
               <div className="gallery-card-thumb-wrap">
                 <img
-                  src={activeDrag.item.thumbUrl}
+                  src={getGalleryThumbUrl(activeDrag.item.thumbUrl)}
                   alt=""
                   className="gallery-card-thumb"
                   draggable={false}
@@ -1050,7 +1096,7 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
                 )}
               </span>
               <img
-                src={activeDrag.item.thumbUrl}
+                src={getGalleryThumbUrl(activeDrag.item.thumbUrl)}
                 alt=""
                 className="gallery-row-thumb"
                 draggable={false}
@@ -1063,6 +1109,42 @@ export const GallerySorter: React.FC<GallerySorterProps> = ({
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Right-click context menu */}
+      {contextMenu && (
+        <div
+          className="canvas-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              const targetPath = contextMenu.item.filePath;
+              setContextMenu(null);
+              void window.electronAPI.revealInExplorer(targetPath);
+            }}
+          >
+            <FolderOpen size={13} />
+            <span>Mở thư mục chứa ảnh</span>
+          </button>
+          <div className="ctx-sep" />
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              const id = contextMenu.item.id;
+              setContextMenu(null);
+              onSelectImage(id);
+            }}
+          >
+            <PenLine size={13} />
+            <span>Mở ảnh để chỉnh sửa</span>
+          </button>
         </div>
       )}
 

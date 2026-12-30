@@ -5,6 +5,15 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-30
+
+### Tính năng mới
+- **Chế độ hiển thị Danh sách kiểu Windows Explorer ở Home (Workspace Hub):** thêm nút chuyển đổi **Lưới / Danh sách** (tự nhớ lựa chọn trong `localStorage`) với bảng chi tiết gồm các cột **Tên**, **Ngày mở**, **Số ảnh**, **Tiến độ**, **Thư mục** và thao tác nhanh (**Mở thư mục trong Windows Explorer**, **Xoá khỏi gần đây**). Bấm trực tiếp tiêu đề cột để sắp xếp tăng/giảm dần.
+- **Menu chuột phải trong Gallery sắp xếp ảnh:** chuột phải vào ảnh (cả chế độ Lưới và Danh sách) để **Mở thư mục chứa ảnh** trong Windows Explorer hoặc **Mở ảnh để chỉnh sửa**.
+
+### Sửa lỗi & Cải tiến
+- **Tăng tốc tải ảnh preview trong Gallery sắp xếp ảnh:** bổ sung endpoint thumbnail JPEG nhẹ `?thumb=480` kèm bộ nhớ đệm LRU (`320` ảnh), gộp request trùng, tận dụng thumbnail cache hệ điều hành cho ảnh gốc (`v === 1`) và tự giải mã ảnh mới khi đã lưu chỉnh sửa (`v > 1`). Gỡ `will-change: transform` cố định trên `.gallery-card`/`.gallery-row` và bỏ `loading="lazy"` / `decoding="async"` để ảnh hiển thị ngay lập tức mà không cần rê chuột hover.
+
 ## [1.8.1] - 2026-12-30
 
 ### Sửa lỗi

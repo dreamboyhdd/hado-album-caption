@@ -5,6 +5,15 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-31
+
+### Tính năng mới
+- **Ngày tạo folder & sắp xếp ở Home (Workspace Hub):**
+  - Bổ sung thuộc tính `folderCreatedMs` lấy trực tiếp từ thời gian tạo thư mục trên ổ đĩa (`birthtimeMs`, fallback `mtimeMs`), tự động đồng bộ cho cả các workspace cũ.
+  - **Chế độ Danh sách:** thêm cột **Ngày tạo** ngay cạnh cột **Tên**, bấm để sắp xếp tăng/giảm có mũi tên `↑/↓` giống cột **Tên**.
+  - **Menu lọc/sắp xếp phía trên:** bổ sung tuỳ chọn **Ngày tạo folder** và nút mũi tên `↑/↓` bên cạnh dropdown để đảo chiều sắp xếp ở cả chế độ Lưới lẫn Danh sách.
+  - **Chế độ Lưới:** hiển thị `Tạo DD/MM/YYYY` trên thẻ workspace kèm tooltip đầy đủ ngày tạo và lần mở gần nhất.
+
 ## [1.9.0] - 2026-12-30
 
 ### Tính năng mới

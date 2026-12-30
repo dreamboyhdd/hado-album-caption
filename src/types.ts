@@ -202,6 +202,7 @@ export interface WorkspaceRecord {
   id: string;
   folderPath: string;
   folderName: string;
+  folderCreatedMs?: number;
   totalImages: number;
   editedCount: number;
   lastIndex: number;
@@ -319,6 +320,7 @@ export interface AlbumDraftEntry {
 export interface AlbumLoadResult {
   folderPath: string;
   folderName: string;
+  folderCreatedMs?: number;
   images: AlbumImageInfo[];
   savedEdits?: Record<string, SavedEditRecord>; // keyed by lowercase fileName
   savedDrafts?: Record<string, AlbumDraftEntry>; // keyed by lowercase fileName

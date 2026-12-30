@@ -70,6 +70,14 @@ function makeMiniThumb(url: string, maxWidth: number): Promise<string | null> {
   });
 }
 
+export function formatDateVi(ts: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}/${d.getFullYear()}`;
+}
+
 export function formatRelativeTimeVi(ts: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 45) return 'Vừa xong';

@@ -32,6 +32,7 @@ export function useWorkspaceSync({
         id: wsId,
         folderPath: album.folderPath,
         folderName: album.folderName,
+        folderCreatedMs: album.folderCreatedMs,
         totalImages: album.images.length,
         editedCount: savedCount,
         lastIndex: currentIndex,
@@ -40,8 +41,15 @@ export function useWorkspaceSync({
         listText: rawListText,
       };
       onUpdateWorkspaces((prev) => {
+        const existing = prev.find((item) => item.id === wsId);
         const rest = prev.filter((item) => item.id !== wsId);
-        return [record, ...rest];
+        return [
+          {
+            ...record,
+            folderCreatedMs: record.folderCreatedMs ?? existing?.folderCreatedMs,
+          },
+          ...rest,
+        ];
       });
 
       const thumbsKey = `${wsId}:${currentThumbs.length}:${currentThumbs[0]?.slice(0, 32) ?? ''}:${currentThumbs[currentThumbs.length - 1]?.slice(-32) ?? ''}`;

@@ -556,9 +556,21 @@ async function scanAlbumFolder(folderPath: string) {
   const draftRecord = await getDraftStore().load(resolved);
   const savedDrafts = draftRecord?.items ?? {};
 
+  let folderCreatedMs: number | undefined;
+  try {
+    const dirStat = await fsp.stat(resolved);
+    const created = dirStat.birthtimeMs || dirStat.mtimeMs;
+    if (Number.isFinite(created) && created > 0) {
+      folderCreatedMs = created;
+    }
+  } catch {
+    // ignore stat errors
+  }
+
   return {
     folderPath: resolved,
     folderName: path.basename(resolved),
+    folderCreatedMs,
     images,
     savedEdits,
     savedDrafts,
@@ -1668,7 +1680,25 @@ function registerIpcHandlers() {
 
   // Recent Workspaces (durable per-workspace store with fsync, .bak, write queue, and auto-recovery)
   ipcMain.handle('workspaces:list', async () => {
-    return getWorkspaceStore().list();
+    const list = await getWorkspaceStore().list();
+    return Promise.all(
+      list.map(async (ws) => {
+        const folderPath = typeof ws.folderPath === 'string' ? ws.folderPath : '';
+        if (!folderPath || folderPath.startsWith('web://')) {
+          return ws;
+        }
+        try {
+          const st = await fsp.stat(folderPath);
+          const created = st.birthtimeMs || st.mtimeMs;
+          if (Number.isFinite(created) && created > 0) {
+            return { ...ws, folderCreatedMs: created };
+          }
+        } catch {
+          // Folder may be offline/moved; keep existing stored folderCreatedMs if any
+        }
+        return ws;
+      })
+    );
   });
 
   ipcMain.handle('workspaces:save', async (_e, ws: { id: string; lastOpenedMs?: number }) => {

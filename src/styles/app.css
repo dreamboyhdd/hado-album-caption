@@ -1702,7 +1702,7 @@ body.is-moving-layer * {
 
 .ws-exp-header {
   display: grid;
-  grid-template-columns: minmax(200px, 1.8fr) 128px 84px 136px minmax(160px, 1.3fr) 64px;
+  grid-template-columns: minmax(190px, 1.8fr) 108px 118px 78px 130px minmax(150px, 1.2fr) 64px;
   align-items: center;
   gap: 12px;
   padding: 0 14px;
@@ -1749,7 +1749,7 @@ body.is-moving-layer * {
 
 .ws-exp-row {
   display: grid;
-  grid-template-columns: minmax(200px, 1.8fr) 128px 84px 136px minmax(160px, 1.3fr) 64px;
+  grid-template-columns: minmax(190px, 1.8fr) 108px 118px 78px 130px minmax(150px, 1.2fr) 64px;
   align-items: center;
   gap: 12px;
   padding: 7px 14px;
@@ -1884,10 +1884,10 @@ body.is-moving-layer * {
 @media (max-width: 900px) {
   .ws-exp-header,
   .ws-exp-row {
-    grid-template-columns: minmax(160px, 1.8fr) 110px 76px 110px 60px;
+    grid-template-columns: minmax(150px, 1.8fr) 98px 104px 72px 104px 60px;
   }
-  .ws-exp-header > :nth-child(5),
-  .ws-exp-row > :nth-child(5) {
+  .ws-exp-header > :nth-child(6),
+  .ws-exp-row > :nth-child(6) {
     display: none;
   }
 }

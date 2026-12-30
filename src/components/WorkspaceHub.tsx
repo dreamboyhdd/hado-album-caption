@@ -18,10 +18,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { WorkspaceRecord } from '../types';
-import { formatRelativeTimeVi } from '../utils/thumbGenerator';
+import { formatDateVi, formatRelativeTimeVi } from '../utils/thumbGenerator';
 
 type HubFilter = 'all' | 'edited' | 'unedited';
-type HubSort = 'recent' | 'name' | 'total' | 'edited';
+type HubSort = 'recent' | 'created' | 'name' | 'total' | 'edited';
 type HubViewMode = 'grid' | 'list';
 
 const HUB_VIEW_STORAGE_KEY = 'hado:hub-view-mode';
@@ -48,6 +48,7 @@ interface WorkspaceHubProps {
 
 const SORT_OPTIONS: Array<{ id: HubSort; label: string }> = [
   { id: 'recent', label: 'Mới mở nhất' },
+  { id: 'created', label: 'Ngày tạo folder' },
   { id: 'name', label: 'Tên A–Z' },
   { id: 'total', label: 'Nhiều ảnh nhất' },
   { id: 'edited', label: 'Nhiều ảnh đã sửa' },
@@ -91,8 +92,12 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
   };
 
   const handleSelectSortOption = (opt: HubSort) => {
-    setSortMode(opt);
-    setSortDir(opt === 'name' ? 'asc' : 'desc');
+    if (sortMode === opt) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortMode(opt);
+      setSortDir(opt === 'name' ? 'asc' : 'desc');
+    }
     setSortOpen(false);
   };
 
@@ -149,6 +154,8 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
     const dir = sortDir === 'asc' ? 1 : -1;
     if (sortMode === 'name') {
       sorted.sort((a, b) => a.folderName.localeCompare(b.folderName, 'vi', { numeric: true }) * dir);
+    } else if (sortMode === 'created') {
+      sorted.sort((a, b) => ((a.folderCreatedMs ?? 0) - (b.folderCreatedMs ?? 0)) * dir);
     } else if (sortMode === 'total') {
       sorted.sort((a, b) => ((a.totalImages || 0) - (b.totalImages || 0)) * dir);
     } else if (sortMode === 'edited') {
@@ -321,7 +328,7 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                   </div>
 
                   {/* Fully styled custom sort dropdown */}
-                  <div ref={sortRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                  <div ref={sortRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <button
                       type="button"
                       onClick={() => setSortOpen((v) => !v)}
@@ -332,7 +339,7 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                         justifyContent: 'space-between',
                         gap: 8,
                         height: 28,
-                        minWidth: 132,
+                        minWidth: 140,
                         padding: '0 10px',
                         fontSize: 11.5,
                         fontWeight: 500,
@@ -353,6 +360,29 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                           transition: 'transform 140ms ease',
                         }}
                       />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                      title={sortDir === 'asc' ? 'Đang xếp tăng dần (bấm để đổi giảm dần)' : 'Đang xếp giảm dần (bấm để đổi tăng dần)'}
+                      aria-label={sortDir === 'asc' ? 'Đổi sang sắp xếp giảm dần' : 'Đổi sang sắp xếp tăng dần'}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 28,
+                        height: 28,
+                        padding: 0,
+                        color: 'var(--text-primary)',
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 7,
+                        cursor: 'pointer',
+                        transition: 'border-color 120ms ease, background 120ms ease',
+                      }}
+                    >
+                      {sortDir === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
                     </button>
 
                     {sortOpen && (
@@ -508,6 +538,15 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                 </button>
                 <button
                   type="button"
+                  className={`ws-exp-col-btn ${sortMode === 'created' ? 'is-sorted' : ''}`}
+                  onClick={() => handleColumnSort('created')}
+                  title="Sắp xếp theo ngày tạo thư mục"
+                >
+                  <span>Ngày tạo</span>
+                  {sortMode === 'created' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                </button>
+                <button
+                  type="button"
                   className={`ws-exp-col-btn ${sortMode === 'recent' ? 'is-sorted' : ''}`}
                   onClick={() => handleColumnSort('recent')}
                   title="Sắp xếp theo thời gian mở"
@@ -548,6 +587,9 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                   const isLocal = !ws.folderPath.startsWith('web://');
                   const displayPath = isLocal ? ws.folderPath : 'Trình duyệt (Web Workspace)';
                   const exactDate = new Date(ws.lastOpenedMs).toLocaleString('vi-VN');
+                  const exactCreatedDate = ws.folderCreatedMs
+                    ? new Date(ws.folderCreatedMs).toLocaleString('vi-VN')
+                    : 'Không xác định ngày tạo thư mục';
 
                   return (
                     <div
@@ -580,6 +622,10 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                           </span>
                         </div>
                       </div>
+
+                      <span className="ws-exp-date" title={exactCreatedDate}>
+                        {ws.folderCreatedMs ? formatDateVi(ws.folderCreatedMs) : '—'}
+                      </span>
 
                       <span className="ws-exp-date" title={exactDate}>
                         {formatRelativeTimeVi(ws.lastOpenedMs)}
@@ -729,7 +775,17 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                       </div>
 
                       <div className="ws-meta">
-                        <span>{formatRelativeTimeVi(ws.lastOpenedMs)}</span>
+                        <span
+                          title={
+                            ws.folderCreatedMs
+                              ? `Tạo folder: ${new Date(ws.folderCreatedMs).toLocaleString('vi-VN')} • Mở gần nhất: ${new Date(ws.lastOpenedMs).toLocaleString('vi-VN')}`
+                              : `Mở gần nhất: ${new Date(ws.lastOpenedMs).toLocaleString('vi-VN')}`
+                          }
+                        >
+                          {ws.folderCreatedMs
+                            ? `Tạo ${formatDateVi(ws.folderCreatedMs)}`
+                            : formatRelativeTimeVi(ws.lastOpenedMs)}
+                        </span>
                         <span className="ws-resume-pill">
                           Tiếp tục #{Math.min(ws.totalImages, Math.max(1, ws.lastIndex + 1))}
                         </span>

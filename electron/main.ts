@@ -780,19 +780,13 @@ function registerIpcHandlers() {
   ipcMain.handle('album:open-dialog', async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Chọn 1 ảnh bất kỳ để mở toàn bộ Album',
-      filters: [{ name: 'Ảnh Album (JPG, PNG, WEBP)', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
-      properties: ['openFile'],
+      title: 'Chọn thư mục Album ảnh',
+      buttonLabel: 'Mở Album',
+      properties: ['openDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
-    const selectedPath = result.filePaths[0];
-    const folderPath = path.dirname(selectedPath);
-    const loaded = await scanAlbumFolder(folderPath);
-    if (!loaded) return null;
-    return {
-      ...loaded,
-      targetFileName: path.basename(selectedPath),
-    };
+    const folderPath = path.resolve(result.filePaths[0]);
+    return await scanAlbumFolder(folderPath);
   });
 
   ipcMain.handle('album:load-folder', async (_e, folderPath: string) => {

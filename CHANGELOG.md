@@ -5,6 +5,11 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-30
+
+### Sửa lỗi
+- **Mở album trên app Windows (Electron):** chuyển hộp thoại chọn album về lại `openDirectory` (nút **Mở Album**) để có thể chọn thẳng thư mục chứa ảnh thay vì phải bấm chọn 1 file ảnh lẻ.
+
 ## [1.8.0] - 2026-12-30
 
 ### Tính năng mới

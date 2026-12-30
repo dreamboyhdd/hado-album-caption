@@ -9,7 +9,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { GalleryItemSnapshot } from '../types';
+import { GalleryItemSnapshot, WatermarkConfig } from '../types';
+import { WatermarkSection } from './WatermarkSection';
 import {
   BatchEffectMode,
   BatchRuleConfig,
@@ -35,6 +36,8 @@ interface BatchTextModalProps {
   orderedIds: string[];
   fonts: string[];
   defaultFontFamily?: string;
+  watermark?: WatermarkConfig;
+  onChangeWatermark?: (next: WatermarkConfig) => void;
   onApply: (payload: BatchTextApplyPayload) => void;
   onDelete: (payload: BatchTextDeletePayload) => void;
   onClose: () => void;
@@ -47,6 +50,8 @@ export const BatchTextModal: React.FC<BatchTextModalProps> = ({
   orderedIds,
   fonts,
   defaultFontFamily,
+  watermark,
+  onChangeWatermark,
   onApply,
   onDelete,
   onClose,
@@ -735,6 +740,23 @@ export const BatchTextModal: React.FC<BatchTextModalProps> = ({
               </div>
             </div>
           </div>
+
+          {onChangeWatermark && (
+            <WatermarkSection
+              watermark={
+                watermark ?? {
+                  enabled: false,
+                  dataUrl: '',
+                  fileName: '',
+                  position: 'bottom-right',
+                  sizeRatio: 0.16,
+                  opacity: 0.85,
+                  marginRatio: 0.03,
+                }
+              }
+              onChange={onChangeWatermark}
+            />
+          )}
         </div>
 
         <div className="modal-footer bm-footer">

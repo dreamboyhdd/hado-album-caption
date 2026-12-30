@@ -117,6 +117,30 @@ export interface ImageEditState {
   naturalHeight?: number;
 }
 
+export type WatermarkPosition =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'center';
+
+export interface WatermarkConfig {
+  enabled: boolean;
+  dataUrl: string;
+  fileName: string;
+  position: WatermarkPosition;
+  sizeRatio: number; // 0.05..0.5 relative to image shorter side
+  opacity: number;   // 0.05..1
+  marginRatio: number; // 0..0.15 relative to image shorter side
+}
+
+export interface ExportPresetOptions {
+  cleanOutput: boolean;      // strip ACSLAYR1 trailer (~50% smaller for sending/uploading)
+  maxEdgePx: number | null;  // null = original resolution, or 1080 / 1200 / 2048
+  jpegQuality: number;       // 0.65..1
+  includeWatermark: boolean; // apply configured PNG watermark during export
+}
+
 export interface AppSettings {
   jpegQuality: number; // 0.6..1.0
   autoSaveOnNavigate: boolean;
@@ -129,6 +153,8 @@ export interface AppSettings {
   albumRenameRule?: import('./utils/batchCode').BatchRuleConfig;
   albumRenameDate?: string; // '' = always today
   usedAlbumPrefixes?: string[];
+  onboardingSeen?: boolean;
+  watermark?: WatermarkConfig;
 }
 
 export interface SaveImageRequest {
@@ -269,11 +295,35 @@ export type GallerySyncMessage =
   | { type: 'gallery:batch-delete'; payload: unknown }
   | { type: 'gallery:applied'; ok: boolean; message: string };
 
+export interface CrashArtifactReport {
+  removedTempFiles: string[];
+  corruptImageFiles: string[];
+  recoveredReorderFiles: string[];
+}
+
+export interface WorkspaceNotice {
+  type: 'recovered' | 'quarantined';
+  id: string;
+  message: string;
+  timestampMs: number;
+}
+
+export interface AlbumDraftEntry {
+  fileName: string;
+  layers: TextLayer[];
+  adjustments?: ImageAdjustments;
+  transform?: ImageTransform;
+  updatedAtMs: number;
+}
+
 export interface AlbumLoadResult {
   folderPath: string;
   folderName: string;
   images: AlbumImageInfo[];
   savedEdits?: Record<string, SavedEditRecord>; // keyed by lowercase fileName
+  savedDrafts?: Record<string, AlbumDraftEntry>; // keyed by lowercase fileName
+  crashReport?: CrashArtifactReport;
+  targetFileName?: string;
 }
 
 export type UpdateState =
@@ -325,6 +375,25 @@ export interface ElectronAPI {
   listWorkspaces: () => Promise<WorkspaceRecord[]>;
   saveWorkspace: (ws: WorkspaceRecord) => Promise<void>;
   removeWorkspace: (id: string) => Promise<void>;
+  getWorkspaceNotices?: () => Promise<WorkspaceNotice[]>;
+  saveAlbumDrafts?: (folderPath: string, items: Record<string, AlbumDraftEntry>) => Promise<void>;
+  clearAlbumDrafts?: (folderPath: string) => Promise<void>;
+  loadDurableSettings?: () => Promise<Record<string, unknown>>;
+  saveDurableSettings?: (payload: Record<string, unknown>) => Promise<void>;
+  openLogsFolder?: () => Promise<{ ok: boolean; dir?: string }>;
+  writeLog?: (level: 'INFO' | 'WARN' | 'ERROR', scope: string, message: string) => void;
+  chooseLogoImage?: () => Promise<{ fileName: string; dataUrl: string } | null>;
+  exportBackup?: (
+    settingsBundle?: Record<string, unknown>
+  ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; workspaceCount?: number; error?: string }>;
+  importBackup?: () => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    workspaceCount?: number;
+    workspaces?: WorkspaceRecord[];
+    settingsBundle?: Record<string, unknown>;
+    error?: string;
+  }>;
   setWindowTitle: (title: string) => void;
   confirmCloseReady: (canClose: boolean) => void;
   onRequestClose: (cb: () => void) => () => void;

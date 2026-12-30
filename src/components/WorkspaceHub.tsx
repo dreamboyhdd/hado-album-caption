@@ -1,15 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronDown,
   Clock,
+  FolderDown,
   FolderOpen,
+  FolderUp,
   Image as ImageIcon,
   ImagePlus,
   Search,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { WorkspaceRecord } from '../types';
 import { formatRelativeTimeVi } from '../utils/thumbGenerator';
+
+type HubFilter = 'all' | 'edited' | 'unedited';
+type HubSort = 'recent' | 'name' | 'total' | 'edited';
 
 interface WorkspaceHubProps {
   workspaces: WorkspaceRecord[];
@@ -17,7 +25,17 @@ interface WorkspaceHubProps {
   onOpenWorkspace: (ws: WorkspaceRecord) => void;
   onRemoveWorkspace: (id: string) => void;
   onDropFiles: (files: FileList) => void;
+  onExportBackup?: () => void;
+  onImportBackup?: () => void;
+  onOpenQuickSetup?: () => void;
 }
+
+const SORT_OPTIONS: Array<{ id: HubSort; label: string }> = [
+  { id: 'recent', label: 'Mới mở nhất' },
+  { id: 'name', label: 'Tên A–Z' },
+  { id: 'total', label: 'Nhiều ảnh nhất' },
+  { id: 'edited', label: 'Nhiều ảnh đã sửa' },
+];
 
 export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
   workspaces,
@@ -25,19 +43,78 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
   onOpenWorkspace,
   onRemoveWorkspace,
   onDropFiles,
+  onExportBackup,
+  onImportBackup,
+  onOpenQuickSetup,
 }) => {
   const [query, setQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<HubFilter>('all');
+  const [sortMode, setSortMode] = useState<HubSort>('recent');
+  const [sortOpen, setSortOpen] = useState(false);
+  const sortRef = useRef<HTMLDivElement | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
+  useEffect(() => {
+    if (!sortOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (sortRef.current && !sortRef.current.contains(e.target as Node)) {
+        setSortOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSortOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sortOpen]);
+
+  const stats = useMemo(() => {
+    let totalPhotos = 0;
+    let totalEdited = 0;
+    let editedWorkspaces = 0;
+    for (const ws of workspaces) {
+      totalPhotos += ws.totalImages || 0;
+      const ed = Math.min(ws.editedCount || 0, ws.totalImages || 0);
+      totalEdited += ed;
+      if (ed > 0) editedWorkspaces += 1;
+    }
+    return {
+      totalWorkspaces: workspaces.length,
+      totalPhotos,
+      totalEdited,
+      editedWorkspaces,
+      uneditedWorkspaces: Math.max(0, workspaces.length - editedWorkspaces),
+    };
+  }, [workspaces]);
+
   const filtered = useMemo(() => {
-    const sorted = [...workspaces].sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
     const q = query.trim().toLowerCase();
-    if (!q) return sorted;
-    return sorted.filter(
-      (ws) =>
+    const list = workspaces.filter((ws) => {
+      const hasEdits = (ws.editedCount || 0) > 0;
+      if (filterMode === 'edited' && !hasEdits) return false;
+      if (filterMode === 'unedited' && hasEdits) return false;
+      if (!q) return true;
+      return (
         ws.folderName.toLowerCase().includes(q) || ws.folderPath.toLowerCase().includes(q)
-    );
-  }, [workspaces, query]);
+      );
+    });
+
+    const sorted = [...list];
+    if (sortMode === 'name') {
+      sorted.sort((a, b) => a.folderName.localeCompare(b.folderName, 'vi', { numeric: true }));
+    } else if (sortMode === 'total') {
+      sorted.sort((a, b) => (b.totalImages || 0) - (a.totalImages || 0));
+    } else if (sortMode === 'edited') {
+      sorted.sort((a, b) => (b.editedCount || 0) - (a.editedCount || 0));
+    } else {
+      sorted.sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
+    }
+    return sorted;
+  }, [workspaces, query, filterMode, sortMode]);
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -77,12 +154,48 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
             <div>
               <h1 className="hub-title">Hado Album Caption</h1>
               <p className="hub-subtitle">
-                Quản lý từng album như Workspace — lưu sẵn tiến độ, danh sách text và xem trước ảnh bên trong để mở lại làm tiếp ngay.
+                Quản lý từng album như Workspace — tự động đổi tên chuẩn <code>DD-MM-YYYY-MÃ-STT</code>, lưu nháp chống mất điện và mở lại làm tiếp ngay.
               </p>
             </div>
           </div>
 
-          <div className="hub-hero-actions">
+          <div className="hub-hero-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {onOpenQuickSetup && (
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 36, padding: '0 12px', fontSize: 12.5 }}
+                onClick={onOpenQuickSetup}
+                title="Thiết lập nhanh mẫu chữ mặc định & xem quy tắc đổi tên"
+              >
+                <SlidersHorizontal size={15} />
+                Thiết lập nhanh
+              </button>
+            )}
+            {onImportBackup && (
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 36, padding: '0 12px', fontSize: 12.5 }}
+                onClick={onImportBackup}
+                title="Khôi phục danh sách Workspace & Cấu hình từ file .json"
+              >
+                <FolderUp size={15} />
+                Khôi phục
+              </button>
+            )}
+            {onExportBackup && workspaces.length > 0 && (
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 36, padding: '0 12px', fontSize: 12.5 }}
+                onClick={onExportBackup}
+                title="Sao lưu toàn bộ Workspace & Cấu hình ra file .json"
+              >
+                <FolderDown size={15} />
+                Sao lưu
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-primary"
@@ -90,22 +203,183 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
               onClick={onOpenNewAlbum}
             >
               <FolderOpen size={16} />
-              Mở thư mục Album
+              Mở Album ảnh
             </button>
           </div>
         </div>
 
+        {/* Quick KPI Summary Strip */}
+        {workspaces.length > 0 && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+              gap: 10,
+              marginBottom: 14,
+            }}
+          >
+            {[
+              { label: 'Workspace', value: String(stats.totalWorkspaces), sub: 'album đã lưu' },
+              { label: 'Tổng số ảnh', value: String(stats.totalPhotos), sub: 'trong các workspace' },
+              { label: 'Ảnh đã sửa', value: String(stats.totalEdited), sub: `trên tổng ${stats.totalPhotos} ảnh` },
+              { label: 'Album đã sửa', value: String(stats.editedWorkspaces), sub: `${stats.uneditedWorkspaces} album chưa sửa` },
+            ].map((kpi) => (
+              <div
+                key={kpi.label}
+                style={{
+                  background: 'var(--bg-panel)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 10,
+                  padding: '10px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
+                  {kpi.label}
+                </span>
+                <span style={{ fontSize: 19, fontWeight: 700, color: 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>
+                  {kpi.value}
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{kpi.sub}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Workspace Grid */}
         <section className="hub-section">
-          <div className="hub-section-header">
+          <div className="hub-section-header" style={{ flexWrap: 'wrap', gap: 10 }}>
             <div className="hub-section-title">
               <Clock size={14} />
-              Workspace gần đây ({workspaces.length})
+              Workspace gần đây ({filtered.length}/{workspaces.length})
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              {workspaces.length >= 3 && (
-                <div style={{ position: 'relative', width: 220 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              {workspaces.length > 0 && (
+                <>
+                  <div style={{ display: 'inline-flex', gap: 4 }}>
+                    {([
+                      { id: 'all', label: 'Tất cả' },
+                      { id: 'edited', label: 'Đã có sửa' },
+                      { id: 'unedited', label: 'Chưa sửa' },
+                    ] as const).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`btn btn-sm ${filterMode === f.id ? 'btn-primary' : ''}`}
+                        style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                        onClick={() => setFilterMode(f.id)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Fully styled custom sort dropdown */}
+                  <div ref={sortRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                    <button
+                      type="button"
+                      onClick={() => setSortOpen((v) => !v)}
+                      title="Sắp xếp danh sách Workspace"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        height: 28,
+                        minWidth: 132,
+                        padding: '0 10px',
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        color: 'var(--text-primary)',
+                        background: sortOpen ? 'var(--bg-hover, rgba(255,255,255,0.08))' : 'var(--bg-surface)',
+                        border: `1px solid ${sortOpen ? 'var(--accent, #3b82f6)' : 'var(--border-subtle)'}`,
+                        borderRadius: 7,
+                        cursor: 'pointer',
+                        transition: 'border-color 120ms ease, background 120ms ease',
+                      }}
+                    >
+                      <span>{SORT_OPTIONS.find((o) => o.id === sortMode)?.label ?? 'Mới mở nhất'}</span>
+                      <ChevronDown
+                        size={13}
+                        style={{
+                          color: 'var(--text-muted)',
+                          transform: sortOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                          transition: 'transform 140ms ease',
+                        }}
+                      />
+                    </button>
+
+                    {sortOpen && (
+                      <div
+                        role="listbox"
+                        style={{
+                          position: 'absolute',
+                          top: 'calc(100% + 6px)',
+                          right: 0,
+                          minWidth: 168,
+                          padding: 4,
+                          borderRadius: 10,
+                          background: '#161a23',
+                          border: '1px solid rgba(255,255,255,0.1)',
+                          boxShadow: '0 12px 28px rgba(0,0,0,0.48)',
+                          zIndex: 60,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                        }}
+                      >
+                        {SORT_OPTIONS.map((opt) => {
+                          const active = opt.id === sortMode;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              onClick={() => {
+                                setSortMode(opt.id);
+                                setSortOpen(false);
+                              }}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                width: '100%',
+                                padding: '7px 10px',
+                                borderRadius: 7,
+                                border: 'none',
+                                background: active ? 'rgba(59, 130, 246, 0.16)' : 'transparent',
+                                color: active ? '#93c5fd' : '#e2e8f0',
+                                fontSize: 12,
+                                fontWeight: active ? 600 : 400,
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                                transition: 'background 100ms ease',
+                              }}
+                              onMouseEnter={(e) => {
+                                if (!active) e.currentTarget.style.background = 'rgba(255,255,255,0.07)';
+                              }}
+                              onMouseLeave={(e) => {
+                                if (!active) e.currentTarget.style.background = 'transparent';
+                              }}
+                            >
+                              <span>{opt.label}</span>
+                              {active && <Check size={13} style={{ color: '#60a5fa' }} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {workspaces.length >= 2 && (
+                <div style={{ position: 'relative', width: 200 }}>
                   <Search
                     size={13}
                     style={{
@@ -119,16 +393,13 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                   <input
                     type="text"
                     className="input-text"
-                    style={{ paddingLeft: 26, height: 28 }}
+                    style={{ paddingLeft: 26, height: 28, fontSize: 11.5, borderRadius: 7 }}
                     placeholder="Tìm tên album..."
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </div>
               )}
-              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                Hoặc kéo thả thư mục ảnh vào cửa sổ
-              </span>
             </div>
           </div>
 
@@ -138,12 +409,12 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
               <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)' }}>
                 {workspaces.length === 0
                   ? 'Chưa có Workspace nào'
-                  : 'Không tìm thấy album phù hợp'}
+                  : 'Không có Workspace khớp bộ lọc'}
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', maxWidth: 420 }}>
                 {workspaces.length === 0
                   ? 'Mỗi khi bạn mở 1 thư mục album, phần mềm sẽ tự động lưu thành 1 Workspace kèm ảnh xem trước, tiến độ và danh sách text của riêng album đó.'
-                  : 'Thử từ khoá khác hoặc mở thư mục album mới.'}
+                  : 'Thử đổi bộ lọc, từ khoá tìm kiếm hoặc mở thư mục album mới.'}
               </div>
               <div className="welcome-tips" style={{ width: '100%', maxWidth: 680, marginTop: 12 }}>
                 <div className="welcome-tip">
@@ -164,13 +435,13 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
             <div className="ws-grid">
               {filtered.map((ws) => {
                 const thumbs = ws.previewThumbs ?? [];
+                const editedCount = ws.editedCount || 0;
                 const pct =
                   ws.totalImages > 0
-                    ? Math.min(100, Math.round((ws.editedCount / ws.totalImages) * 100))
+                    ? Math.min(100, Math.round((editedCount / ws.totalImages) * 100))
                     : 0;
-                const displayPath = ws.folderPath.startsWith('web://')
-                  ? 'Trình duyệt (Web Workspace)'
-                  : ws.folderPath;
+                const isLocal = !ws.folderPath.startsWith('web://');
+                const displayPath = isLocal ? ws.folderPath : 'Trình duyệt (Web Workspace)';
                 const mosaicClass =
                   thumbs.length <= 1
                     ? 'mosaic-1'
@@ -206,9 +477,9 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
                         ))
                       )}
                       <span className="ws-badge-count">{ws.totalImages} ảnh</span>
-                      {ws.editedCount > 0 && (
+                      {editedCount > 0 && (
                         <span className="ws-badge-done">
-                          {ws.editedCount}/{ws.totalImages} xong
+                          {editedCount} đã sửa
                         </span>
                       )}
                       <button
@@ -226,8 +497,24 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({
 
                     {/* Card Details */}
                     <div className="ws-body">
-                      <div className="ws-name" title={ws.folderName}>
-                        {ws.folderName}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <div className="ws-name" title={ws.folderName}>
+                          {ws.folderName}
+                        </div>
+                        {isLocal && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost btn-icon"
+                            style={{ width: 22, height: 22, flexShrink: 0 }}
+                            title="Mở thư mục trong Windows Explorer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              window.electronAPI?.revealInExplorer?.(ws.folderPath);
+                            }}
+                          >
+                            <FolderOpen size={12.5} />
+                          </button>
+                        )}
                       </div>
                       <div className="ws-path" title={ws.folderPath}>
                         {displayPath}

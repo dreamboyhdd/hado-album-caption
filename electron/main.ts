@@ -16,6 +16,25 @@ import * as crypto from 'crypto';
 import { execFile } from 'child_process';
 import { pathToFileURL } from 'url';
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
+import {
+  ACS_FOOTER_SIZE,
+  ACS_MAGIC,
+  type AlbumDraftEntry,
+  atomicCopyFileDurable,
+  atomicWriteFileDurable,
+  clearReorderJournal,
+  DurableDraftStore,
+  DurableLogger,
+  DurableSettingsStore,
+  DurableWorkspaceStore,
+  type FullBackupBundle,
+  isValidImageMagic,
+  readJsonDurableWithBackup,
+  scanAndCleanAlbumCrashArtifacts,
+  validateEmbeddedImageBuffer,
+  verifyJsonFile,
+  writeReorderJournal,
+} from './durableStorage';
 
 const GITHUB_RELEASES_URL = 'https://github.com/dreamboyhdd/hado-album-caption/releases';
 
@@ -165,6 +184,7 @@ function setupAutoUpdater() {
       message: friendly,
       manual: isManualUpdateCheck,
     });
+    getLogger().log('ERROR', 'auto-updater', rawMsg.slice(0, 300));
     isManualUpdateCheck = false;
   });
 
@@ -198,8 +218,37 @@ interface PersistedProject {
 // even weeks later and still edit/move/delete text layers without double-baking!
 const sessionBackups = new Map<string, string>(); // normalized filePath -> backupPath
 
-const ACS_MAGIC = 'ACSLAYR1';
-const ACS_FOOTER_SIZE = 16; // 4 (metaLen) + 4 (origLen) + 8 (magic)
+let workspaceStoreInstance: DurableWorkspaceStore | null = null;
+function getWorkspaceStore(): DurableWorkspaceStore {
+  if (!workspaceStoreInstance) {
+    workspaceStoreInstance = new DurableWorkspaceStore(app.getPath('userData'));
+  }
+  return workspaceStoreInstance;
+}
+
+let draftStoreInstance: DurableDraftStore | null = null;
+function getDraftStore(): DurableDraftStore {
+  if (!draftStoreInstance) {
+    draftStoreInstance = new DurableDraftStore(app.getPath('userData'));
+  }
+  return draftStoreInstance;
+}
+
+let settingsStoreInstance: DurableSettingsStore | null = null;
+function getSettingsStore(): DurableSettingsStore {
+  if (!settingsStoreInstance) {
+    settingsStoreInstance = new DurableSettingsStore(app.getPath('userData'));
+  }
+  return settingsStoreInstance;
+}
+
+let loggerInstance: DurableLogger | null = null;
+function getLogger(): DurableLogger {
+  if (!loggerInstance) {
+    loggerInstance = new DurableLogger(app.getPath('userData'));
+  }
+  return loggerInstance;
+}
 
 interface EmbeddedMeta {
   v: 1;
@@ -319,23 +368,23 @@ function getAlbumProjectPath(folderPath: string): string {
 }
 
 async function readPersistedProject(folderPath: string): Promise<PersistedProject | null> {
-  try {
-    const raw = await fsp.readFile(getAlbumProjectPath(folderPath), 'utf-8');
-    const parsed = JSON.parse(raw) as PersistedProject;
-    if (parsed && typeof parsed.items === 'object') return parsed;
-    return null;
-  } catch {
-    return null;
-  }
+  const target = getAlbumProjectPath(folderPath);
+  const { data } = await readJsonDurableWithBackup<PersistedProject>(
+    target,
+    `${target}.bak`,
+    (v): v is PersistedProject =>
+      Boolean(v && typeof v === 'object' && typeof (v as PersistedProject).items === 'object')
+  );
+  return data;
 }
 
 async function writePersistedProject(folderPath: string, project: PersistedProject): Promise<void> {
-  const dir = getAlbumHistoryDir(folderPath);
-  await fsp.mkdir(dir, { recursive: true });
   const target = getAlbumProjectPath(folderPath);
-  const tmp = `${target}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(project), 'utf-8');
-  await fsp.rename(tmp, target);
+  await atomicWriteFileDurable(target, JSON.stringify(project), {
+    tmpPrefix: '.proj-tmp',
+    backupPath: `${target}.bak`,
+    verifyFile: verifyJsonFile,
+  });
 }
 
 // Temp session-only fallback if user disables persistent backup
@@ -434,6 +483,23 @@ async function scanAlbumFolder(folderPath: string) {
 
   images.sort((a, b) => naturalSortCompare(a.fileName, b.fileName));
 
+  // Scan for leftover crash temp files, interrupted reorder journals, or 0-byte/corrupt images
+  const crashReport = await scanAndCleanAlbumCrashArtifacts(
+    resolved,
+    images.map((im) => im.filePath)
+  );
+  if (
+    crashReport.corruptImageFiles.length > 0 ||
+    crashReport.removedTempFiles.length > 0 ||
+    crashReport.recoveredReorderFiles.length > 0
+  ) {
+    getLogger().log(
+      crashReport.corruptImageFiles.length > 0 ? 'WARN' : 'INFO',
+      'album-scan',
+      `Folder="${resolved}" corrupt=${crashReport.corruptImageFiles.length} tmpRemoved=${crashReport.removedTempFiles.length} reorderRecovered=${crashReport.recoveredReorderFiles.length}`
+    );
+  }
+
   // Clear temp session backups when switching to a different folder, then restore any persisted backups
   if (!currentAlbumDir || normalizeKey(currentAlbumDir) !== normalizeKey(resolved)) {
     await clearSessionBackups();
@@ -486,11 +552,16 @@ async function scanAlbumFolder(folderPath: string) {
     }
   }
 
+  const draftRecord = await getDraftStore().load(resolved);
+  const savedDrafts = draftRecord?.items ?? {};
+
   return {
     folderPath: resolved,
     folderName: path.basename(resolved),
     images,
     savedEdits,
+    savedDrafts,
+    crashReport,
   };
 }
 
@@ -709,11 +780,19 @@ function registerIpcHandlers() {
   ipcMain.handle('album:open-dialog', async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Chọn thư mục Album ảnh',
-      properties: ['openDirectory'],
+      title: 'Chọn 1 ảnh bất kỳ để mở toàn bộ Album',
+      filters: [{ name: 'Ảnh Album (JPG, PNG, WEBP)', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+      properties: ['openFile'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
-    return scanAlbumFolder(result.filePaths[0]);
+    const selectedPath = result.filePaths[0];
+    const folderPath = path.dirname(selectedPath);
+    const loaded = await scanAlbumFolder(folderPath);
+    if (!loaded) return null;
+    return {
+      ...loaded,
+      targetFileName: path.basename(selectedPath),
+    };
   });
 
   ipcMain.handle('album:load-folder', async (_e, folderPath: string) => {
@@ -891,35 +970,38 @@ function registerIpcHandlers() {
           (Array.isArray(req.layers) && req.layers.length > 0) ||
           Boolean(req.adjustments) ||
           Boolean(req.transform);
-        const finalBuffer =
-          embedEditable && cleanOriginal && hasAnyEdit
-            ? packEmbeddedBuffer(
-                flatBuffer,
-                cleanOriginal,
-                req.mimeType,
-                Array.isArray(req.layers) ? req.layers : [],
-                req.adjustments,
-                req.transform
-              )
-            : flatBuffer;
+        const shouldEmbed = Boolean(embedEditable && cleanOriginal && hasAnyEdit);
+        const finalBuffer = shouldEmbed
+          ? packEmbeddedBuffer(
+              flatBuffer,
+              cleanOriginal!,
+              req.mimeType,
+              Array.isArray(req.layers) ? req.layers : [],
+              req.adjustments,
+              req.transform
+            )
+          : flatBuffer;
 
-        // Atomic write via temp file in same directory so power loss never corrupts photo
-        const dir = path.dirname(resolved);
-        const tmpName = `.acs-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${ext}`;
-        const tmpPath = path.join(dir, tmpName);
-
-        await fsp.writeFile(tmpPath, finalBuffer);
-        try {
-          await fsp.rename(tmpPath, resolved);
-        } catch {
-          try {
-            await fsp.copyFile(tmpPath, resolved);
-            await fsp.unlink(tmpPath);
-          } catch (fallbackErr) {
-            await fsp.unlink(tmpPath).catch(() => {});
-            throw fallbackErr;
-          }
+        // Validate image header (and ACSLAYR1 trailer if embedded) BEFORE touching disk
+        const preCheck = validateEmbeddedImageBuffer(finalBuffer, ext, shouldEmbed);
+        if (!preCheck.ok) {
+          return { ok: false, error: `Dữ liệu ảnh trước khi lưu không hợp lệ: ${preCheck.error}` };
         }
+
+        // Crash-safe durable atomic write: write tmp -> fsync -> verify -> renameWithRetry
+        // Never falls back to non-atomic copyFile overwrite.
+        await atomicWriteFileDurable(resolved, finalBuffer, {
+          verifyFile: async (tmpPath, expectedSize) => {
+            const diskBuf = await fsp.readFile(tmpPath);
+            if (diskBuf.length !== expectedSize) {
+              throw new Error('Kích thước file ảnh tạm trên ổ cứng không khớp.');
+            }
+            const diskCheck = validateEmbeddedImageBuffer(diskBuf, ext, shouldEmbed);
+            if (!diskCheck.ok) {
+              throw new Error(diskCheck.error);
+            }
+          },
+        });
 
         // If embedded directly inside the file, no redundant AppData copy is needed
         if (embedEditable && sessionBackups.has(key)) {
@@ -941,9 +1023,11 @@ function registerIpcHandlers() {
           hasSessionBackup: embedEditable && hasAnyEdit,
         };
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        getLogger().log('ERROR', 'save-direct', `${req.filePath} :: ${msg}`);
         return {
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: msg,
         };
       }
     }
@@ -994,9 +1078,9 @@ function registerIpcHandlers() {
         const srcResolved = path.resolve(req.sourceFilePath);
 
         if (!req.data) {
-          // Untouched photo: copy byte-for-byte losslessly
+          // Untouched photo: copy durably (tmp -> fsync -> verify -> renameWithRetry)
           if (srcResolved.toLowerCase() !== destPath.toLowerCase()) {
-            await fsp.copyFile(srcResolved, destPath);
+            await atomicCopyFileDurable(srcResolved, destPath);
           }
           const st = await fsp.stat(destPath);
           return { ok: true, modifiedMs: st.mtimeMs, sizeBytes: st.size };
@@ -1026,32 +1110,35 @@ function registerIpcHandlers() {
           (Array.isArray(req.layers) && req.layers.length > 0) ||
           Boolean(req.adjustments) ||
           Boolean(req.transform);
-        const finalBuffer =
-          embedEditable && cleanOriginal && hasAnyEdit
-            ? packEmbeddedBuffer(
-                flatBuffer,
-                cleanOriginal,
-                mimeType,
-                Array.isArray(req.layers) ? req.layers : [],
-                req.adjustments,
-                req.transform
-              )
-            : flatBuffer;
+        const shouldEmbed = Boolean(embedEditable && cleanOriginal && hasAnyEdit);
+        const finalBuffer = shouldEmbed
+          ? packEmbeddedBuffer(
+              flatBuffer,
+              cleanOriginal!,
+              mimeType,
+              Array.isArray(req.layers) ? req.layers : [],
+              req.adjustments,
+              req.transform
+            )
+          : flatBuffer;
 
-        const tmpName = `.acs-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${ext}`;
-        const tmpPath = path.join(targetDir, tmpName);
-        await fsp.writeFile(tmpPath, finalBuffer);
-        try {
-          await fsp.rename(tmpPath, destPath);
-        } catch {
-          try {
-            await fsp.copyFile(tmpPath, destPath);
-            await fsp.unlink(tmpPath);
-          } catch (fallbackErr) {
-            await fsp.unlink(tmpPath).catch(() => {});
-            throw fallbackErr;
-          }
+        const preCheck = validateEmbeddedImageBuffer(finalBuffer, ext, shouldEmbed);
+        if (!preCheck.ok) {
+          return { ok: false, error: `Dữ liệu ảnh trước khi lưu không hợp lệ: ${preCheck.error}` };
         }
+
+        await atomicWriteFileDurable(destPath, finalBuffer, {
+          verifyFile: async (tmpPath, expectedSize) => {
+            const diskBuf = await fsp.readFile(tmpPath);
+            if (diskBuf.length !== expectedSize) {
+              throw new Error('Kích thước file ảnh tạm trên ổ cứng không khớp.');
+            }
+            const diskCheck = validateEmbeddedImageBuffer(diskBuf, ext, shouldEmbed);
+            if (!diskCheck.ok) {
+              throw new Error(diskCheck.error);
+            }
+          },
+        });
 
         const fstat = await fsp.stat(destPath);
         return {
@@ -1061,9 +1148,11 @@ function registerIpcHandlers() {
           hasSessionBackup: embedEditable && hasAnyEdit,
         };
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        getLogger().log('ERROR', 'save-copy', `${req.sourceFilePath} -> ${req.fileName} :: ${msg}`);
         return {
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: msg,
         };
       }
     }
@@ -1107,6 +1196,14 @@ function registerIpcHandlers() {
           plan.push({ id: item.id, oldPath, tmpPath, newPath, newFileName: safeNewName, changed });
         }
 
+        // Persist durable journal so abrupt power loss mid-reorder can roll back on reopen
+        await writeReorderJournal(
+          currentAlbumDir,
+          plan
+            .filter((p) => p.changed)
+            .map((p) => ({ oldPath: p.oldPath, tmpPath: p.tmpPath, newPath: p.newPath }))
+        );
+
         // Phase 1: move all changing files to unique temp names to avoid collisions on swaps
         const movedToTmp: typeof plan = [];
         try {
@@ -1120,6 +1217,7 @@ function registerIpcHandlers() {
           for (const p of movedToTmp) {
             await fsp.rename(p.tmpPath, p.newPath);
           }
+          await clearReorderJournal(currentAlbumDir);
         } catch (renErr) {
           // Best-effort rollback of temp renames
           for (const p of movedToTmp) {
@@ -1127,6 +1225,7 @@ function registerIpcHandlers() {
               await fsp.rename(p.tmpPath, p.oldPath).catch(() => {});
             }
           }
+          await clearReorderJournal(currentAlbumDir);
           throw renErr;
         }
 
@@ -1372,9 +1471,19 @@ function registerIpcHandlers() {
         return { ok: false, error: 'Ảnh này không có dữ liệu bản gốc để khôi phục.' };
       }
 
-      const tmpPath = path.join(path.dirname(resolved), `.acs-restore-${Date.now()}${ext}`);
-      await fsp.writeFile(tmpPath, cleanBytes);
-      await fsp.rename(tmpPath, resolved);
+      if (!isValidImageMagic(cleanBytes, ext)) {
+        return { ok: false, error: 'Dữ liệu bản gốc bên trong không hợp lệ (header ảnh lỗi).' };
+      }
+
+      await atomicWriteFileDurable(resolved, cleanBytes, {
+        tmpPrefix: '.acs-restore',
+        verifyFile: async (tmpPath, expectedSize) => {
+          const diskBuf = await fsp.readFile(tmpPath);
+          if (diskBuf.length !== expectedSize || !isValidImageMagic(diskBuf, ext)) {
+            throw new Error('Kiểm tra file ảnh khôi phục thất bại.');
+          }
+        },
+      });
 
       if (backupPath) {
         await fsp.unlink(backupPath).catch(() => {});
@@ -1440,45 +1549,153 @@ function registerIpcHandlers() {
     }
   });
 
-  // Recent Workspaces (VS Code-style session list stored in userData/workspaces.json)
-  const getWorkspacesFile = () => path.join(app.getPath('userData'), 'workspaces.json');
-
-  const readWorkspacesFile = async (): Promise<Array<{ id: string; lastOpenedMs?: number }>> => {
-    try {
-      const raw = await fsp.readFile(getWorkspacesFile(), 'utf-8');
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  };
-
-  const writeWorkspacesFile = async (list: unknown[]) => {
-    const target = getWorkspacesFile();
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    const tmp = `${target}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(list), 'utf-8');
-    await fsp.rename(tmp, target);
-  };
-
+  // Recent Workspaces (durable per-workspace store with fsync, .bak, write queue, and auto-recovery)
   ipcMain.handle('workspaces:list', async () => {
-    const list = await readWorkspacesFile();
-    return list.sort((a, b) => (b.lastOpenedMs ?? 0) - (a.lastOpenedMs ?? 0));
+    return getWorkspaceStore().list();
   });
 
   ipcMain.handle('workspaces:save', async (_e, ws: { id: string; lastOpenedMs?: number }) => {
     if (!ws || !ws.id) return;
-    const list = await readWorkspacesFile();
-    const filtered = list.filter((item) => item.id !== ws.id);
-    const next = [ws, ...filtered].slice(0, 30);
-    await writeWorkspacesFile(next);
+    await getWorkspaceStore().save(ws);
   });
 
   ipcMain.handle('workspaces:remove', async (_e, id: string) => {
     if (!id) return;
-    const list = await readWorkspacesFile();
-    const next = list.filter((item) => item.id !== id);
-    await writeWorkspacesFile(next);
+    await getWorkspaceStore().remove(id);
+  });
+
+  ipcMain.handle('workspaces:get-notices', async () => {
+    return getWorkspaceStore().consumeNotices();
+  });
+
+  // Auto-Draft crash recovery (unsaved dirty edits stored as tiny JSON outside image files)
+  ipcMain.handle(
+    'drafts:save',
+    async (_e, folderPath: string, items: Record<string, AlbumDraftEntry>) => {
+      if (!folderPath) return;
+      await getDraftStore().save(folderPath, items ?? {});
+    }
+  );
+
+  ipcMain.handle('drafts:clear', async (_e, folderPath: string) => {
+    if (!folderPath) return;
+    await getDraftStore().clear(folderPath);
+  });
+
+  // Durable Settings Store (settings, presets, custom batch rules, used album prefixes, onboarding)
+  ipcMain.handle('settings:load', async () => {
+    return getSettingsStore().load();
+  });
+
+  ipcMain.handle('settings:save', async (_e, payload: Record<string, unknown>) => {
+    await getSettingsStore().save(payload ?? {});
+  });
+
+  // Diagnostic Logs
+  ipcMain.handle('logs:open-folder', async () => {
+    const dir = getLogger().getLogsDir();
+    await fsp.mkdir(dir, { recursive: true });
+    await shell.openPath(dir);
+    return { ok: true, dir };
+  });
+
+  ipcMain.on('logs:write', (_e, level: 'INFO' | 'WARN' | 'ERROR', scope: string, message: string) => {
+    getLogger().log(level || 'INFO', String(scope || 'renderer'), String(message || '').slice(0, 600));
+  });
+
+  // Pick a PNG/WEBP/JPG logo image for batch watermark
+  ipcMain.handle('dialog:choose-logo-image', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn file Logo / Watermark (khuyến nghị PNG nền trong suốt)',
+      filters: [{ name: 'Ảnh Logo', extensions: ['png', 'webp', 'jpg', 'jpeg'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    const buf = await fsp.readFile(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    const mime = MIME_BY_EXT[ext] ?? 'image/png';
+    return {
+      fileName: path.basename(filePath),
+      dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+    };
+  });
+
+  // Backup & Restore Workspace + Settings bundle
+  ipcMain.handle('backup:export', async (_e, settingsBundle?: Record<string, unknown>) => {
+    if (!mainWindow) return { ok: false, error: 'Cửa sổ chưa sẵn sàng.' };
+    try {
+      const today = new Date();
+      const stamp = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      const res = await dialog.showSaveDialog(mainWindow, {
+        title: 'Sao lưu Workspace & Cấu hình Hado Album Caption',
+        defaultPath: `hado-backup-${stamp}.json`,
+        filters: [{ name: 'Hado Backup JSON', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+
+      const workspaces = await getWorkspaceStore().list();
+      const storedSettings = await getSettingsStore().load();
+      const bundle: FullBackupBundle = {
+        v: 1,
+        exportedAtMs: Date.now(),
+        appName: 'Hado Album Caption',
+        workspaces,
+        settingsBundle: { ...storedSettings, ...(settingsBundle ?? {}) },
+      };
+      await atomicWriteFileDurable(res.filePath, JSON.stringify(bundle, null, 2), {
+        verifyFile: verifyJsonFile,
+      });
+      getLogger().log('INFO', 'backup-export', `Exported ${workspaces.length} workspaces to ${res.filePath}`);
+      return { ok: true, filePath: res.filePath, workspaceCount: workspaces.length };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      getLogger().log('ERROR', 'backup-export', msg);
+      return { ok: false, error: msg };
+    }
+  });
+
+  ipcMain.handle('backup:import', async () => {
+    if (!mainWindow) return { ok: false, error: 'Cửa sổ chưa sẵn sàng.' };
+    try {
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title: 'Chọn file sao lưu Workspace & Cấu hình (.json)',
+        filters: [{ name: 'Hado Backup JSON', extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
+
+      const raw = await fsp.readFile(res.filePaths[0], 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<FullBackupBundle>;
+      if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.workspaces)) {
+        return { ok: false, error: 'File sao lưu không đúng định dạng Hado Backup.' };
+      }
+
+      let restoredWorkspaces = 0;
+      for (const ws of parsed.workspaces) {
+        if (ws && typeof ws.id === 'string' && ws.id.trim()) {
+          await getWorkspaceStore().save(ws);
+          restoredWorkspaces += 1;
+        }
+      }
+      if (parsed.settingsBundle && typeof parsed.settingsBundle === 'object') {
+        await getSettingsStore().save(parsed.settingsBundle);
+      }
+
+      const workspaces = await getWorkspaceStore().list();
+      getLogger().log('INFO', 'backup-import', `Imported ${restoredWorkspaces} workspaces from ${res.filePaths[0]}`);
+      return {
+        ok: true,
+        workspaceCount: restoredWorkspaces,
+        workspaces,
+        settingsBundle: parsed.settingsBundle ?? {},
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      getLogger().log('ERROR', 'backup-import', msg);
+      return { ok: false, error: msg };
+    }
   });
 
   ipcMain.handle('shell:reveal', async (_e, filePath: string) => {
@@ -1600,7 +1817,13 @@ app.on('window-all-closed', () => {
     updateCheckInterval = null;
   }
   if (process.platform !== 'darwin') {
-    clearSessionBackups().finally(() => {
+    Promise.allSettled([
+      workspaceStoreInstance?.flushAll() ?? Promise.resolve(),
+      draftStoreInstance?.flushAll() ?? Promise.resolve(),
+      settingsStoreInstance?.flushAll() ?? Promise.resolve(),
+      loggerInstance?.flushAll() ?? Promise.resolve(),
+      clearSessionBackups(),
+    ]).finally(() => {
       app.quit();
     });
   }

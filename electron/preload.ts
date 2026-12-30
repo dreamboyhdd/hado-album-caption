@@ -53,6 +53,20 @@ const api = {
   listWorkspaces: () => ipcRenderer.invoke('workspaces:list'),
   saveWorkspace: (ws: unknown) => ipcRenderer.invoke('workspaces:save', ws),
   removeWorkspace: (id: string) => ipcRenderer.invoke('workspaces:remove', id),
+  getWorkspaceNotices: () => ipcRenderer.invoke('workspaces:get-notices'),
+  saveAlbumDrafts: (folderPath: string, items: Record<string, unknown>) =>
+    ipcRenderer.invoke('drafts:save', folderPath, items),
+  clearAlbumDrafts: (folderPath: string) => ipcRenderer.invoke('drafts:clear', folderPath),
+  loadDurableSettings: () => ipcRenderer.invoke('settings:load'),
+  saveDurableSettings: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('settings:save', payload),
+  openLogsFolder: () => ipcRenderer.invoke('logs:open-folder'),
+  writeLog: (level: 'INFO' | 'WARN' | 'ERROR', scope: string, message: string) =>
+    ipcRenderer.send('logs:write', level, scope, message),
+  chooseLogoImage: () => ipcRenderer.invoke('dialog:choose-logo-image'),
+  exportBackup: (settingsBundle?: Record<string, unknown>) =>
+    ipcRenderer.invoke('backup:export', settingsBundle),
+  importBackup: () => ipcRenderer.invoke('backup:import'),
   setWindowTitle: (title: string) => ipcRenderer.send('window:set-title', title),
   confirmCloseReady: (canClose: boolean) => ipcRenderer.send('app:confirm-close-ready', canClose),
   onRequestClose: (cb: () => void) => {

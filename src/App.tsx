@@ -25,6 +25,7 @@ import {
   AlbumLoadResult,
   AppSettings,
   EditHistoryEntry,
+  ExportPresetOptions,
   GalleryItemSnapshot,
   ImageAdjustments,
   ImageCrop,
@@ -71,6 +72,11 @@ import { ListTextPanel } from './components/ListTextPanel';
 import { Filmstrip, FilmstripFilter } from './components/Filmstrip';
 import { WorkspaceHub } from './components/WorkspaceHub';
 import { DeleteImageModal, SettingsModal, ShortcutsModal, UnsavedDialog } from './components/Modals';
+import { ExportModal } from './components/ExportModal';
+import { OnboardingModal } from './components/OnboardingModal';
+import { QuickSetupModal } from './components/QuickSetupModal';
+import { useAutoDraft } from './hooks/useAutoDraft';
+import { useWorkspaceSync } from './hooks/useWorkspaceSync';
 import { GallerySorter } from './components/GallerySorter';
 import { AlbumRenameApplyConfig, AlbumRenameModal } from './components/AlbumRenameModal';
 import { ApplyStyleModal, ApplyStyleOptions } from './components/ApplyStyleModal';
@@ -90,8 +96,9 @@ import {
 import { VideoMaker } from './components/VideoMaker';
 import { VideoPhotoSource } from './utils/videoEngine';
 import {
-  buildPrefixedName,
+  buildCanonicalFileName,
   ensureUniqueFileNames,
+  isCanonicalFileName,
   PrefixSeparator,
 } from './utils/galleryOrder';
 
@@ -99,7 +106,7 @@ const STORAGE_SETTINGS_KEY = 'acs:settings:v1';
 const STORAGE_STYLE_KEY = 'acs:default-style:v1';
 const STORAGE_LIST_TEXT_KEY = 'acs:list-text:v1';
 const STORAGE_LAYOUT_KEY = 'acs:layout:v1';
-const STORAGE_PRESETS_KEY = 'hado:text-presets:v1';
+const STORAGE_PRESETS_KEY = 'hado:text-presets:v2';
 const MAX_HISTORY = 50;
 
 function loadStylePresets(): StylePreset[] {
@@ -252,6 +259,13 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
   const [showGallery, setShowGallery] = useState<boolean>(false);
   const [showBatchModal, setShowBatchModal] = useState<boolean>(false);
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(false);
+  const [showQuickSetup, setShowQuickSetup] = useState<boolean>(false);
+  const [missingWorkspace, setMissingWorkspace] = useState<WorkspaceRecord | null>(null);
+  const [initialHasDrafts, setInitialHasDrafts] = useState<boolean>(false);
+  const [albumCorruptFiles, setAlbumCorruptFiles] = useState<string[]>([]);
+  const durableSettingsLoadedRef = useRef<boolean>(false);
   const [showRenameModal, setShowRenameModal] = useState<boolean>(false);
   const [showApplyStyleModal, setShowApplyStyleModal] = useState<boolean>(false);
   const [showVideoMaker, setShowVideoMaker] = useState<boolean>(false);
@@ -327,8 +341,35 @@ export default function App() {
       }
     }).catch(() => {});
 
+    window.electronAPI?.loadDurableSettings?.().then((bundle) => {
+      if (bundle && typeof bundle === 'object') {
+        if (bundle.settings && typeof bundle.settings === 'object') {
+          const loaded = { ...DEFAULT_SETTINGS, ...(bundle.settings as Partial<AppSettings>) };
+          setSettings(loaded);
+          if (!loaded.onboardingSeen) {
+            setShowOnboarding(true);
+          }
+        } else if (!settingsRef.current.onboardingSeen) {
+          setShowOnboarding(true);
+        }
+        if (Array.isArray(bundle.stylePresets) && bundle.stylePresets.length > 0) {
+          setStylePresets(bundle.stylePresets as StylePreset[]);
+        }
+      }
+      durableSettingsLoadedRef.current = true;
+    }).catch(() => {
+      durableSettingsLoadedRef.current = true;
+    });
+
     window.electronAPI?.listWorkspaces?.().then((list) => {
       if (Array.isArray(list)) setWorkspaces(list);
+      window.electronAPI?.getWorkspaceNotices?.().then((notices) => {
+        if (Array.isArray(notices) && notices.length > 0) {
+          notices.forEach((n) => {
+            pushToast(n.type === 'recovered' ? 'info' : 'error', n.message);
+          });
+        }
+      }).catch(() => {});
     }).catch(() => {});
 
     window.electronAPI?.getInitialAlbumFolder?.().then((folderPath) => {
@@ -363,14 +404,22 @@ export default function App() {
     };
   }, []);
 
-  // Persist settings & default style
+  // Persist settings & default style (both localStorage fallback & durable settings.json)
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
     } catch {
       // ignore
     }
-  }, [settings]);
+    if (!durableSettingsLoadedRef.current) return;
+    const t = window.setTimeout(() => {
+      window.electronAPI?.saveDurableSettings?.({
+        settings,
+        stylePresets,
+      }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [settings, stylePresets]);
 
   useEffect(() => {
     try {
@@ -533,30 +582,18 @@ export default function App() {
     );
   }, [album, currentImage, currentIndex, currentEditState?.status]);
 
-  // Persist current workspace snapshot (progress, last photo index, listText, preview thumbs)
-  useEffect(() => {
-    if (!album) return;
-    const timer = window.setTimeout(() => {
-      const wsId = album.folderPath.toLowerCase();
-      const record: WorkspaceRecord = {
-        id: wsId,
-        folderPath: album.folderPath,
-        folderName: album.folderName,
-        totalImages: album.images.length,
-        editedCount: savedCount,
-        lastIndex: currentIndex,
-        lastOpenedMs: Date.now(),
-        previewThumbs: currentThumbs,
-        listText: rawListText,
-      };
-      setWorkspaces((prev) => {
-        const rest = prev.filter((item) => item.id !== wsId);
-        return [record, ...rest];
-      });
-      window.electronAPI?.saveWorkspace?.(record).catch(() => {});
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [album, savedCount, currentIndex, currentThumbs, rawListText]);
+  // Persist current workspace snapshot (extracted hook: sends thumbs only when changed)
+  useWorkspaceSync({
+    album,
+    savedCount,
+    currentIndex,
+    currentThumbs,
+    rawListText,
+    onUpdateWorkspaces: setWorkspaces,
+  });
+
+  // Auto-Draft crash recovery (extracted hook: persists dirty edits outside image files)
+  useAutoDraft(album, editStates, initialHasDrafts);
 
   // Intercept window close if unsaved changes exist
   useEffect(() => {
@@ -879,6 +916,60 @@ export default function App() {
           }
         }
       }
+
+      // Restore unsaved auto-draft edits (from abrupt shutdown before hitting Save)
+      let restoredDraftCount = 0;
+      if (result.savedDrafts) {
+        for (const img of result.images) {
+          const draft = result.savedDrafts[img.fileName.toLowerCase()];
+          if (!draft) continue;
+          const layers = Array.isArray(draft.layers) ? cloneLayers(draft.layers) : [];
+          const adjustments = normalizeAdjustments(draft.adjustments);
+          const transform = normalizeTransform(draft.transform);
+          const draftEntry = makeHistoryEntry(
+            'Khôi phục bản nháp chưa lưu',
+            'text',
+            layers,
+            adjustments,
+            transform,
+            draft.updatedAtMs || Date.now()
+          );
+          const existing = restoredStates[img.id];
+          if (existing) {
+            restoredStates[img.id] = {
+              ...existing,
+              layers,
+              adjustments,
+              transform,
+              history: [...existing.history, draftEntry],
+              historyIndex: existing.history.length,
+              status: 'dirty',
+            };
+          } else {
+            const origin = makeHistoryEntry(
+              'Ảnh gốc ban đầu',
+              'origin',
+              [],
+              DEFAULT_ADJUSTMENTS,
+              DEFAULT_TRANSFORM,
+              draft.updatedAtMs || Date.now()
+            );
+            restoredStates[img.id] = {
+              layers,
+              adjustments,
+              transform,
+              history: [origin, draftEntry],
+              historyIndex: 1,
+              status: 'dirty',
+              hasSessionBackup: false,
+              fileVersion: 1,
+            };
+          }
+          restoredDraftCount += 1;
+        }
+      }
+      setInitialHasDrafts(restoredDraftCount > 0);
+      setAlbumCorruptFiles(result.crashReport?.corruptImageFiles ?? []);
       const wsId = result.folderPath.toLowerCase();
       const existingWs = workspaces.find((w) => w.id === wsId);
       if (existingWs && existingWs.listText) {
@@ -919,13 +1010,84 @@ export default function App() {
       } else {
         pushToast('success', `Đã mở "${result.folderName}" (${result.images.length} ảnh).`);
       }
+
+      if (restoredDraftCount > 0) {
+        pushToast(
+          'info',
+          `Đã khôi phục ${restoredDraftCount} ảnh bản nháp chưa lưu từ phiên làm việc trước.`
+        );
+      }
+
+      // Auto-rename photos to single canonical syntax DD-MM-YYYY-<CODE>-<STT> upon opening workspace
+      const needsCanonicalRename = result.images.some(
+        (im) => !isCanonicalFileName(im.fileName, result.folderPath)
+      );
+      if (needsCanonicalRename) {
+        const desired = ensureUniqueFileNames(
+          result.images.map((im, idx) =>
+            buildCanonicalFileName(result.folderPath, im.fileName, idx, result.images.length)
+          )
+        );
+        const itemsToRename = result.images.map((im, idx) => ({
+          id: im.id,
+          filePath: im.filePath,
+          newFileName: desired[idx],
+        }));
+        window.electronAPI
+          .reorderImages(itemsToRename)
+          .then((renRes) => {
+            if (!renRes.ok) return;
+            const renameMap = new Map(renRes.renamed.map((r) => [r.id, r]));
+            const changed = renRes.renamed.filter((r) => r.oldFilePath !== r.newFilePath).length;
+            if (changed === 0) return;
+            setAlbum((prev) => {
+              if (!prev || prev.folderPath !== result.folderPath) return prev;
+              return {
+                ...prev,
+                images: prev.images.map((im) => {
+                  const r = renameMap.get(im.id);
+                  return r ? { ...im, filePath: r.newFilePath, fileName: r.newFileName } : im;
+                }),
+              };
+            });
+            pushToast('info', `Đã tự đổi tên ${changed} ảnh theo quy tắc DD-MM-YYYY-MÃ-STT.`);
+          })
+          .catch(() => {});
+      }
+
+      const report = result.crashReport;
+      if (report) {
+        if (report.recoveredReorderFiles.length > 0) {
+          pushToast(
+            'info',
+            `Đã khôi phục tên cho ${report.recoveredReorderFiles.length} ảnh từ lần sắp xếp bị gián đoạn trước đó.`
+          );
+        }
+        if (report.removedTempFiles.length > 0) {
+          pushToast(
+            'info',
+            `Đã dọn ${report.removedTempFiles.length} file tạm còn sót do lần tắt máy đột ngột.`
+          );
+        }
+        if (report.corruptImageFiles.length > 0) {
+          const preview = report.corruptImageFiles.slice(0, 3).join(', ');
+          const extra =
+            report.corruptImageFiles.length > 3
+              ? ` (+${report.corruptImageFiles.length - 3} ảnh khác)`
+              : '';
+          pushToast(
+            'error',
+            `Cảnh báo: phát hiện ${report.corruptImageFiles.length} ảnh bị hỏng/0 byte: ${preview}${extra}`
+          );
+        }
+      }
     },
     [pushToast, workspaces]
   );
 
   const performOpenDialog = useCallback(async () => {
     const result = await window.electronAPI.openAlbumDialog();
-    if (result) applyAlbumResult(result);
+    if (result) applyAlbumResult(result, result.targetFileName);
   }, [applyAlbumResult]);
 
   const handleOpenWorkspace = useCallback(
@@ -940,9 +1102,44 @@ export default function App() {
         await performOpenDialog();
         return;
       }
-      pushToast('error', `Không tìm thấy thư mục "${ws.folderName}". Có thể thư mục đã được di chuyển.`);
+      // Folder was moved or renamed -> open relocate modal so user can point to the new path
+      setMissingWorkspace(ws);
     },
     [applyAlbumResult, performOpenDialog, pushToast]
+  );
+
+  const handleRelocateWorkspace = useCallback(
+    async (oldWs: WorkspaceRecord) => {
+      const result = await window.electronAPI.openAlbumDialog();
+      if (!result || result.images.length === 0) return;
+
+      const newWsId = result.folderPath.toLowerCase();
+      const migrated: WorkspaceRecord = {
+        ...oldWs,
+        id: newWsId,
+        folderPath: result.folderPath,
+        folderName: result.folderName,
+        totalImages: result.images.length,
+        lastIndex: Math.min(Math.max(0, oldWs.lastIndex), Math.max(0, result.images.length - 1)),
+        lastOpenedMs: Date.now(),
+      };
+
+      if (oldWs.id !== newWsId) {
+        await window.electronAPI?.removeWorkspace?.(oldWs.id).catch(() => {});
+      }
+      await window.electronAPI?.saveWorkspace?.(migrated).catch(() => {});
+      setWorkspaces((prev) => [
+        migrated,
+        ...prev.filter((w) => w.id !== oldWs.id && w.id !== newWsId),
+      ]);
+      if (oldWs.listText) {
+        setRawListText(oldWs.listText);
+      }
+      setMissingWorkspace(null);
+      applyAlbumResult(result, result.targetFileName);
+      pushToast('success', `Đã cập nhật đường dẫn mới cho Workspace "${result.folderName}".`);
+    },
+    [applyAlbumResult, pushToast]
   );
 
   const handleRemoveWorkspace = useCallback(
@@ -1093,25 +1290,14 @@ export default function App() {
         .filter((x): x is AlbumImageInfo => Boolean(x));
       if (ordered.length === 0) return;
 
-      const renameMode = override?.mode ?? settingsRef.current.albumRenameMode ?? 'prefix';
-      const renameRule = override?.rule ?? settingsRef.current.albumRenameRule ?? BUILTIN_BATCH_RULES[0];
-      const renameDate = (override?.dateStr || settingsRef.current.albumRenameDate || getTodayDateStr());
-
-      const desiredNames = addPrefix
-        ? ensureUniqueFileNames(
-            ordered.map((img, idx) =>
-              renameMode === 'rule'
-                ? buildRuleFileName(
-                    renameRule,
-                    renameDate,
-                    img.ext,
-                    renameRule.startNumber + idx,
-                    renameRule.startNumber + ordered.length - 1
-                  )
-                : buildPrefixedName(img.fileName, idx, ordered.length, separator)
-            )
-          )
-        : ordered.map((img) => img.fileName);
+      const desiredNames = ensureUniqueFileNames(
+        ordered.map((img, idx) =>
+          buildCanonicalFileName(curAlbum.folderPath, img.fileName, idx, ordered.length)
+        )
+      );
+      void addPrefix;
+      void separator;
+      void override;
 
       setIsApplyingOrder(true);
       try {
@@ -1144,20 +1330,6 @@ export default function App() {
         const changedCount = res.renamed.filter(
           (r) => r.oldFilePath !== r.newFilePath || byId.get(r.id)?.fileName !== r.newFileName
         ).length;
-
-        // Track used album prefix code so future albums can avoid duplicate codes!
-        if (addPrefix && renameMode === 'rule') {
-          const appliedPrefix = getAlbumPrefixCode(renameRule, renameDate);
-          if (appliedPrefix) {
-            setSettings((prev) => {
-              const existing = prev.usedAlbumPrefixes ?? [];
-              if (existing.some((p) => p.toLowerCase() === appliedPrefix.toLowerCase())) {
-                return prev;
-              }
-              return { ...prev, usedAlbumPrefixes: [...existing, appliedPrefix].slice(-200) };
-            });
-          }
-        }
 
         setAlbum((prev) => (prev ? { ...prev, images: nextImages } : prev));
         setEditStates((prev) => {
@@ -1384,6 +1556,7 @@ export default function App() {
       });
 
       if (!saveRes.ok) {
+        window.electronAPI?.writeLog?.('ERROR', 'save-image', `${img.fileName}: ${saveRes.error}`);
         pushToast('error', `Lỗi lưu ${img.fileName}: ${saveRes.error}`);
         return false;
       }
@@ -1690,76 +1863,150 @@ export default function App() {
     navigateToIndex(currentIndexRef.current + 1);
   }, [navigateToIndex]);
 
-  const handleSaveAsAlbum = useCallback(async () => {
+  const handleSaveAsAlbum = useCallback(() => {
     const curAlbum = albumRef.current;
     if (!curAlbum || curAlbum.images.length === 0 || isSavingRef.current) return;
+    setShowExportModal(true);
+  }, []);
 
-    let dest: { folderPath: string; folderName: string } | null = null;
-    try {
-      dest = await window.electronAPI.chooseExportFolder();
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Không chọn được thư mục lưu.');
-      return;
-    }
-    if (!dest) return;
+  const executeExportAlbum = useCallback(
+    async (options: ExportPresetOptions) => {
+      setShowExportModal(false);
+      const curAlbum = albumRef.current;
+      if (!curAlbum || curAlbum.images.length === 0 || isSavingRef.current) return;
 
-    setIsSaving(true);
-    let okCount = 0;
-    const total = curAlbum.images.length;
-    try {
-      for (let i = 0; i < total; i += 1) {
-        const img = curAlbum.images[i];
-        const st = editStatesRef.current[img.id];
-        pushToast('info', `Đang lưu Save As ${i + 1}/${total}: ${img.fileName}`);
+      let dest: { folderPath: string; folderName: string } | null = null;
+      try {
+        dest = await window.electronAPI.chooseExportFolder();
+      } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : 'Không chọn được thư mục lưu.');
+        return;
+      }
+      if (!dest) return;
 
-        const hasColor = Boolean(st && !isDefaultAdjustments(st.adjustments));
-        const hasTransform = Boolean(st && !isDefaultTransform(st.transform));
-        const hasEdits = Boolean(st && (st.layers.length > 0 || hasColor || hasTransform));
+      const wm =
+        options.includeWatermark && settingsRef.current.watermark?.dataUrl
+          ? { ...settingsRef.current.watermark, enabled: true }
+          : null;
+      const keepEmbedded = !options.cleanOutput && settingsRef.current.keepEditableBackup;
 
-        if (!hasEdits || !st) {
-          const copyRes = await window.electronAPI.saveImageCopy({
+      setIsSaving(true);
+      let okCount = 0;
+      const total = curAlbum.images.length;
+      try {
+        for (let i = 0; i < total; i += 1) {
+          const img = curAlbum.images[i];
+          const st = editStatesRef.current[img.id];
+          pushToast('info', `Đang xuất ${i + 1}/${total}: ${img.fileName}`);
+
+          const hasColor = Boolean(st && !isDefaultAdjustments(st.adjustments));
+          const hasTransform = Boolean(st && !isDefaultTransform(st.transform));
+          const hasEdits = Boolean(st && (st.layers.length > 0 || hasColor || hasTransform));
+          const canCopyEditableLosslessly = Boolean(
+            !options.cleanOutput &&
+              !options.maxEdgePx &&
+              !wm &&
+              st &&
+              st.status === 'saved' &&
+              st.hasSessionBackup
+          );
+          const needsRender =
+            !canCopyEditableLosslessly && (hasEdits || Boolean(options.maxEdgePx) || Boolean(wm));
+
+          if (!needsRender || !st) {
+            const copyRes = await window.electronAPI.saveImageCopy({
+              targetDir: dest.folderPath,
+              fileName: img.fileName,
+              sourceFilePath: img.filePath,
+            });
+            if (copyRes.ok) okCount += 1;
+            continue;
+          }
+
+          const rendered = await renderAndEncodeImage(
+            img.filePath,
+            img.ext,
+            st.hasSessionBackup,
+            st.layers,
+            options.jpegQuality,
+            st.adjustments,
+            st.transform,
+            {
+              maxEdgePx: options.maxEdgePx,
+              watermark: wm,
+            }
+          );
+          if (!rendered.ok) {
+            window.electronAPI?.writeLog?.('ERROR', 'export', `${img.fileName}: ${rendered.error}`);
+            continue;
+          }
+
+          const saveRes = await window.electronAPI.saveImageCopy({
             targetDir: dest.folderPath,
             fileName: img.fileName,
             sourceFilePath: img.filePath,
+            mimeType: rendered.mimeType,
+            data: rendered.data,
+            layers: hasEdits ? st.layers : [],
+            adjustments: hasColor ? st.adjustments : undefined,
+            transform: hasTransform ? st.transform : undefined,
+            keepEditableBackup: keepEmbedded && hasEdits,
           });
-          if (copyRes.ok) okCount += 1;
-          continue;
+          if (saveRes.ok) okCount += 1;
+          else window.electronAPI?.writeLog?.('ERROR', 'export', `${img.fileName}: ${saveRes.error}`);
         }
 
-        const rendered = await renderAndEncodeImage(
-          img.filePath,
-          img.ext,
-          st.hasSessionBackup,
-          st.layers,
-          settingsRef.current.jpegQuality,
-          st.adjustments,
-          st.transform
-        );
-        if (!rendered.ok) continue;
-
-        const saveRes = await window.electronAPI.saveImageCopy({
-          targetDir: dest.folderPath,
-          fileName: img.fileName,
-          sourceFilePath: img.filePath,
-          mimeType: rendered.mimeType,
-          data: rendered.data,
-          layers: st.layers,
-          adjustments: hasColor ? st.adjustments : undefined,
-          transform: hasTransform ? st.transform : undefined,
-          keepEditableBackup: settingsRef.current.keepEditableBackup,
-        });
-        if (saveRes.ok) okCount += 1;
+        if (okCount === total) {
+          pushToast(
+            'success',
+            `Đã xuất ${okCount} ảnh${options.cleanOutput ? ' (bản sạch)' : ''}${options.maxEdgePx ? ` • ${options.maxEdgePx}px` : ''} vào "${dest.folderName}"`
+          );
+        } else {
+          pushToast('error', `Đã xuất ${okCount}/${total} ảnh vào "${dest.folderName}" (một số ảnh bị lỗi).`);
+        }
+      } finally {
+        setIsSaving(false);
       }
+    },
+    [pushToast]
+  );
 
-      if (okCount === total) {
-        pushToast('success', `Đã lưu Save As ${okCount} ảnh vào "${dest.folderName}"`);
-      } else {
-        pushToast('error', `Đã lưu ${okCount}/${total} ảnh vào "${dest.folderName}" (một số ảnh bị lỗi).`);
+  const handleExportBackup = useCallback(async () => {
+    const res = await window.electronAPI?.exportBackup?.({
+      settings: settingsRef.current,
+      stylePresets,
+    });
+    if (!res || res.canceled) return;
+    if (res.ok) {
+      pushToast('success', `Đã sao lưu ${res.workspaceCount ?? 0} Workspace & cấu hình.`);
+    } else {
+      pushToast('error', `Lỗi sao lưu: ${res.error}`);
+    }
+  }, [pushToast, stylePresets]);
+
+  const handleImportBackup = useCallback(async () => {
+    const res = await window.electronAPI?.importBackup?.();
+    if (!res || res.canceled) return;
+    if (res.ok) {
+      if (Array.isArray(res.workspaces)) setWorkspaces(res.workspaces);
+      const bundle = res.settingsBundle;
+      if (bundle && typeof bundle === 'object') {
+        if (bundle.settings && typeof bundle.settings === 'object') {
+          setSettings((prev) => ({ ...prev, ...(bundle.settings as Partial<AppSettings>) }));
+        }
+        if (Array.isArray(bundle.stylePresets) && bundle.stylePresets.length > 0) {
+          setStylePresets(bundle.stylePresets as StylePreset[]);
+        }
       }
-    } finally {
-      setIsSaving(false);
+      pushToast('success', `Đã khôi phục ${res.workspaceCount ?? 0} Workspace & cấu hình.`);
+    } else {
+      pushToast('error', `Lỗi khôi phục: ${res.error}`);
     }
   }, [pushToast]);
+
+  const handleOpenLogsFolder = useCallback(async () => {
+    await window.electronAPI?.openLogsFolder?.();
+  }, []);
 
   const focusTextInputSoon = useCallback(() => {
     window.setTimeout(() => {
@@ -1774,10 +2021,16 @@ export default function App() {
     const img = albumRef.current?.images[currentIndexRef.current];
     if (!img) return;
     const cur = ensureEditState(img.id);
-    const tpl =
-      settingsRef.current.rememberStyleForNext && lastUsedStyle
-        ? lastUsedStyle
-        : defaultStyle;
+    const curMainLayers = cur.layers.filter((l) => !isBatchLayerId(l.id));
+    const selectedMainLayer =
+      selectedLayerId && !isBatchLayerId(selectedLayerId)
+        ? curMainLayers.find((l) => l.id === selectedLayerId) ?? null
+        : null;
+    const activeSourceLayer =
+      selectedMainLayer ?? (curMainLayers.length > 0 ? curMainLayers[curMainLayers.length - 1] : null);
+    const tpl = activeSourceLayer
+      ? extractStyleTemplate(activeSourceLayer)
+      : lastUsedStyle ?? defaultStyle;
 
     // Slight offset if this photo already has a main text layer at the exact same spot (ignore batch SKU/brand layers)
     const hasOverlap = cur.layers.some(
@@ -1803,7 +2056,7 @@ export default function App() {
     if (settingsRef.current.autoFocusNewText) {
       focusTextInputSoon();
     }
-  }, [ensureEditState, lastUsedStyle, defaultStyle, commitLayersWithHistory, focusTextInputSoon]);
+  }, [ensureEditState, selectedLayerId, lastUsedStyle, defaultStyle, commitLayersWithHistory, focusTextInputSoon]);
 
   const handleCopyPrevStyle = useCallback(() => {
     if (!lastUsedStyle) return;
@@ -3018,10 +3271,10 @@ export default function App() {
                   className="tb-action-btn is-success"
                   disabled={isSaving}
                   onClick={handleSaveAllDirty}
-                  title="Lưu tất cả ảnh chưa lưu (Ctrl+Shift+S)"
+                  title="Lưu trực tiếp tất cả ảnh chưa lưu (Ctrl+Shift+S)"
                 >
                   <SaveAll size={12.5} />
-                  <span>{dirtyIndices.length}</span>
+                  <span>Lưu tất cả ({dirtyIndices.length})</span>
                 </button>
               )}
               <button
@@ -3029,7 +3282,7 @@ export default function App() {
                 className="tb-action-btn"
                 disabled={isSaving || !currentImage}
                 onClick={handleSaveCurrent}
-                title="Lưu trực tiếp ảnh hiện tại (Ctrl+S)"
+                title="Lưu trực tiếp vào file gốc (giữ lớp chữ sửa lại) — Ctrl+S"
               >
                 {isSaving ? <span className="spinner" style={{ width: 11, height: 11 }} /> : <Save size={12.5} />}
                 <span>Lưu</span>
@@ -3039,10 +3292,10 @@ export default function App() {
                 className="tb-action-btn is-primary"
                 disabled={isSaving || !album || album.images.length === 0}
                 onClick={handleSaveAsAlbum}
-                title="Lưu toàn bộ album sang một thư mục khác (Save As)"
+                title="Xuất toàn bộ album sang thư mục khác (bản sạch, resize theo kênh, đóng dấu logo)"
               >
                 <FolderOutput size={12.5} />
-                <span>Save As</span>
+                <span>Xuất album</span>
               </button>
             </>
           )}
@@ -3058,6 +3311,9 @@ export default function App() {
             onOpenWorkspace={handleOpenWorkspace}
             onRemoveWorkspace={handleRemoveWorkspace}
             onDropFiles={handleDropFiles}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+            onOpenQuickSetup={() => setShowQuickSetup(true)}
           />
         ) : (
           <>
@@ -3285,9 +3541,38 @@ export default function App() {
               {dirtyIndices.length > 0 && (
                 <>
                   <span className="statusbar-sep">•</span>
-                  <span className="statusbar-item" style={{ color: '#fcd34d' }}>
-                    {dirtyIndices.length} chưa lưu
-                  </span>
+                  <button
+                    type="button"
+                    className="statusbar-update-btn"
+                    style={{
+                      color: '#fcd34d',
+                      background: 'rgba(245, 158, 11, 0.14)',
+                      border: '1px solid rgba(245, 158, 11, 0.35)',
+                      padding: '1px 7px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                    }}
+                    disabled={isSaving}
+                    onClick={handleSaveAllDirty}
+                    title={
+                      !settings.autoSaveOnNavigate && dirtyIndices.length >= 5
+                        ? 'Bấm để lưu tất cả ngay. Mẹo: bạn có thể bật "Tự động lưu khi chuyển ảnh" trong Cài đặt!'
+                        : 'Bấm để lưu tất cả ảnh nháp chưa lưu (Ctrl+Shift+S)'
+                    }
+                  >
+                    {dirtyIndices.length} ảnh nháp chưa lưu • Lưu ngay
+                  </button>
+                  {!settings.autoSaveOnNavigate && dirtyIndices.length >= 5 && (
+                    <button
+                      type="button"
+                      className="statusbar-item"
+                      style={{ color: '#93c5fd', background: 'none', border: 'none', cursor: 'pointer', fontSize: 11, textDecoration: 'underline' }}
+                      onClick={() => setSettings((p) => ({ ...p, autoSaveOnNavigate: true }))}
+                      title="Tự động lưu mỗi khi chuyển sang ảnh khác"
+                    >
+                      Bật tự lưu
+                    </button>
+                  )}
                 </>
               )}
               <span className="statusbar-sep">•</span>
@@ -3326,7 +3611,53 @@ export default function App() {
             });
             pushToast('info', 'Đã dọn các bản gốc đã lưu của album hiện tại.');
           }}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
+          onOpenLogsFolder={handleOpenLogsFolder}
+          onOpenOnboarding={() => {
+            setShowSettings(false);
+            setShowOnboarding(true);
+          }}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+      {showExportModal && album && (
+        <ExportModal
+          folderName={album.folderName}
+          images={album.images}
+          editStates={editStates}
+          rawListText={rawListText}
+          defaultQuality={settings.jpegQuality}
+          watermark={settings.watermark}
+          corruptFiles={albumCorruptFiles}
+          onConfirmExport={executeExportAlbum}
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
+      {showOnboarding && (
+        <OnboardingModal
+          onClose={() => {
+            setShowOnboarding(false);
+            setSettings((prev) => ({ ...prev, onboardingSeen: true }));
+          }}
+        />
+      )}
+      {showQuickSetup && (
+        <QuickSetupModal
+          settings={settings}
+          defaultStyle={defaultStyle}
+          onChangeSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+          onApplyDefaultStyle={(stylePatch) => {
+            setDefaultStyle((prev) => ({
+              ...prev,
+              ...stylePatch,
+              stroke: stylePatch.stroke ? { ...stylePatch.stroke } : prev.stroke,
+              shadow: stylePatch.shadow ? { ...stylePatch.shadow } : prev.shadow,
+              background: stylePatch.background ? { ...stylePatch.background } : prev.background,
+            }));
+            pushToast('success', 'Đã cập nhật mẫu chữ mặc định.');
+          }}
+          onClose={() => setShowQuickSetup(false)}
         />
       )}
       {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
@@ -3372,6 +3703,8 @@ export default function App() {
           orderedIds={album.images.map((i) => i.id)}
           fonts={fonts}
           defaultFontFamily={defaultStyle.fontFamily}
+          watermark={settings.watermark}
+          onChangeWatermark={(next) => setSettings((p) => ({ ...p, watermark: next }))}
           onApply={handleBatchApplyText}
           onDelete={handleBatchDeleteText}
           onClose={() => setShowBatchModal(false)}
@@ -3457,6 +3790,76 @@ export default function App() {
           />
         );
       })()}
+      {missingWorkspace && (
+        <div className="modal-backdrop" onClick={() => setMissingWorkspace(null)}>
+          <div
+            className="modal-card"
+            style={{ width: 460, maxWidth: '94vw' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <FolderSearch size={17} style={{ color: '#f59e0b' }} />
+                Không tìm thấy thư mục Workspace
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-icon btn-ghost"
+                onClick={() => setMissingWorkspace(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.5 }}>
+                Thư mục <strong>{missingWorkspace.folderName}</strong> có thể đã được di chuyển hoặc đổi tên.
+              </div>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--text-muted)',
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 8,
+                  padding: '8px 10px',
+                  wordBreak: 'break-all',
+                }}
+              >
+                Đường dẫn cũ: {missingWorkspace.folderPath}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                Chọn lại vị trí mới để giữ nguyên toàn bộ <strong>List Text</strong>, vị trí ảnh đang làm dở và ảnh xem trước.
+              </div>
+            </div>
+            <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const id = missingWorkspace.id;
+                  setMissingWorkspace(null);
+                  handleRemoveWorkspace(id);
+                }}
+              >
+                Xoá khỏi danh sách
+              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setMissingWorkspace(null)}>
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => handleRelocateWorkspace(missingWorkspace)}
+                >
+                  <FolderSearch size={14} />
+                  Chọn đường dẫn mới
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {pendingAction && (
         <UnsavedDialog
           dirtyCount={dirtyIndices.length}

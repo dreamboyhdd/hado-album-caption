@@ -889,8 +889,17 @@ export function installWebFallbackIfNeeded(): void {
       return readWebWorkspaces().sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
     },
     saveWorkspace: async (ws) => {
-      const list = readWebWorkspaces().filter((item) => item.id !== ws.id);
-      writeWebWorkspaces([ws, ...list].slice(0, 20));
+      const existingList = readWebWorkspaces();
+      const prev = existingList.find((item) => item.id === ws.id);
+      const merged = {
+        ...ws,
+        previewThumbs:
+          Array.isArray(ws.previewThumbs) && ws.previewThumbs.length > 0
+            ? ws.previewThumbs
+            : prev?.previewThumbs ?? [],
+      };
+      const rest = existingList.filter((item) => item.id !== ws.id);
+      writeWebWorkspaces([merged, ...rest].slice(0, 20));
     },
     removeWorkspace: async (id) => {
       await deleteDirHandle(id);

@@ -1,17 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Download, ExternalLink, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
+import { Download, ExternalLink, FileText, FolderDown, FolderUp, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
 import { AlbumHistoryInfo, AppSettings, UpdateStatusInfo } from '../types';
-import {
-  BatchRuleConfig,
-  BatchSeparator,
-  buildRuleFileName,
-  BUILTIN_BATCH_RULES,
-  findNextUnusedAlbumNumber,
-  getAlbumPrefixCode,
-  getTodayDateStr,
-  loadSavedBatchRules,
-  TOKEN_LABELS,
-} from '../utils/batchCode';
 import { formatFileSize } from '../utils/defaults';
 
 interface SettingsModalProps {
@@ -23,6 +12,10 @@ interface SettingsModalProps {
   onOpenReleases: () => void;
   onChange: (patch: Partial<AppSettings>) => void;
   onClearHistory: () => void;
+  onExportBackup?: () => void;
+  onImportBackup?: () => void;
+  onOpenLogsFolder?: () => void;
+  onOpenOnboarding?: () => void;
   onClose: () => void;
 }
 
@@ -35,6 +28,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenReleases,
   onChange,
   onClearHistory,
+  onExportBackup,
+  onImportBackup,
+  onOpenLogsFolder,
+  onOpenOnboarding,
   onClose,
 }) => {
   const [historyInfo, setHistoryInfo] = useState<AlbumHistoryInfo | null>(null);
@@ -137,212 +134,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </div>
 
-          {/* Album & File Naming Rules (used automatically inside Gallery Sorter) */}
-          {(() => {
-            const renameMode = settings.albumRenameMode ?? 'prefix';
-            const rule: BatchRuleConfig = settings.albumRenameRule ?? {
-              ...BUILTIN_BATCH_RULES[0],
-              tokens: BUILTIN_BATCH_RULES[0].tokens.map((t) => ({ ...t })),
-            };
-            const dateStr = settings.albumRenameDate || getTodayDateStr();
-            const usedPrefixes = settings.usedAlbumPrefixes ?? [];
-            const customRules = loadSavedBatchRules();
-            const allRules = [...BUILTIN_BATCH_RULES, ...customRules];
-            const currentPrefixCode = getAlbumPrefixCode(rule, dateStr);
-            const isDuplicateAlbum = Boolean(
-              currentPrefixCode &&
-                usedPrefixes.some((p) => p.toLowerCase() === currentPrefixCode.toLowerCase())
-            );
-            const sampleName1 = buildRuleFileName(rule, dateStr, '.jpg', rule.startNumber, 50);
-            const sampleNameLast = buildRuleFileName(rule, dateStr, '.jpg', rule.startNumber + 49, 50);
-
-            const updateRule = (patch: Partial<BatchRuleConfig>) =>
-              onChange({ albumRenameRule: { ...rule, ...patch } });
-
-            return (
-              <div className="bm-section">
-                <div className="bm-section-head">
-                  <span>Quy tắc đặt tên file & Album (dùng trong Gallery)</span>
-                </div>
-                <div className="gal-seg" style={{ alignSelf: 'flex-start' }}>
-                  <button
-                    type="button"
-                    className={`gal-seg-btn ${renameMode === 'prefix' ? 'is-active' : ''}`}
-                    onClick={() => onChange({ albumRenameMode: 'prefix' })}
-                  >
-                    Tiền tố STT (01_tenanh.jpg)
-                  </button>
-                  <button
-                    type="button"
-                    className={`gal-seg-btn ${renameMode === 'rule' ? 'is-active' : ''}`}
-                    onClick={() => onChange({ albumRenameMode: 'rule' })}
-                  >
-                    Theo bộ quy tắc (27126-A1-01.jpg)
-                  </button>
-                </div>
-
-                {renameMode === 'rule' && (
-                  <>
-                    <div className="bm-preset-row">
-                      {allRules.map((r) => (
-                        <span
-                          key={r.id}
-                          className={`bm-preset-chip ${rule.id === r.id ? 'is-active' : ''}`}
-                        >
-                          <button
-                            type="button"
-                            className="bm-preset-btn"
-                            onClick={() =>
-                              onChange({
-                                albumRenameRule: {
-                                  ...r,
-                                  tokens: r.tokens.map((t) => ({ ...t })),
-                                },
-                              })
-                            }
-                          >
-                            {r.name}
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-
-                    <div className="bm-token-bar">
-                      {rule.tokens.map((tok, idx) => (
-                        <div
-                          key={tok.id}
-                          className={`bm-token-chip ${tok.enabled ? 'is-enabled' : ''}`}
-                        >
-                          <button
-                            type="button"
-                            className="bm-tok-move"
-                            disabled={idx === 0}
-                            onClick={() => {
-                              const tokens = [...rule.tokens];
-                              const [m] = tokens.splice(idx, 1);
-                              tokens.splice(idx - 1, 0, m);
-                              updateRule({ tokens });
-                            }}
-                          >
-                            <ArrowLeft size={10} />
-                          </button>
-                          <button
-                            type="button"
-                            className="bm-tok-label"
-                            onClick={() =>
-                              updateRule({
-                                tokens: rule.tokens.map((t, i) =>
-                                  i === idx ? { ...t, enabled: !t.enabled } : t
-                                ),
-                              })
-                            }
-                          >
-                            {TOKEN_LABELS[tok.id]}
-                          </button>
-                          <button
-                            type="button"
-                            className="bm-tok-move"
-                            disabled={idx === rule.tokens.length - 1}
-                            onClick={() => {
-                              const tokens = [...rule.tokens];
-                              const [m] = tokens.splice(idx, 1);
-                              tokens.splice(idx + 1, 0, m);
-                              updateRule({ tokens });
-                            }}
-                          >
-                            <ArrowRight size={10} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="bm-inputs-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
-                      <label className="bm-field">
-                        <span>Brand / Tiền tố</span>
-                        <input
-                          type="text"
-                          className="bm-input"
-                          placeholder="vd: HADO"
-                          value={rule.brand}
-                          onChange={(e) => updateRule({ brand: e.target.value })}
-                        />
-                      </label>
-                      <label className="bm-field">
-                        <span>Ký hiệu & Số Album</span>
-                        <div style={{ display: 'flex', gap: 4 }}>
-                          <input
-                            type="text"
-                            className="bm-input"
-                            style={{ width: 40, textAlign: 'center' }}
-                            value={rule.albumPrefix}
-                            onChange={(e) => updateRule({ albumPrefix: e.target.value.slice(0, 4) })}
-                          />
-                          <input
-                            type="number"
-                            min={1}
-                            className="bm-input"
-                            style={{ flex: 1, minWidth: 0 }}
-                            value={rule.albumNumber}
-                            onChange={(e) =>
-                              updateRule({ albumNumber: Math.max(1, Number(e.target.value) || 1) })
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            style={{ height: 30, padding: '0 8px', flexShrink: 0 }}
-                            onClick={() =>
-                              updateRule({
-                                albumNumber: findNextUnusedAlbumNumber(rule, dateStr, usedPrefixes),
-                              })
-                            }
-                            title="Tự chọn số Album chưa dùng để tránh trùng"
-                          >
-                            <Sparkles size={12} />
-                          </button>
-                        </div>
-                      </label>
-                      <label className="bm-field">
-                        <span>Ngày (để trống = hôm nay)</span>
-                        <input
-                          type="date"
-                          className="bm-input"
-                          value={settings.albumRenameDate ?? ''}
-                          onChange={(e) => onChange({ albumRenameDate: e.target.value })}
-                        />
-                      </label>
-                      <label className="bm-field">
-                        <span>Dấu ngăn cách</span>
-                        <select
-                          className="bm-input"
-                          value={rule.separator}
-                          onChange={(e) => updateRule({ separator: e.target.value as BatchSeparator })}
-                        >
-                          <option value="-">Gạch ngang (-)</option>
-                          <option value="_">Gạch dưới (_)</option>
-                          <option value=".">Dấu chấm (.)</option>
-                          <option value=" ">Dấu cách</option>
-                          <option value="">Viết liền</option>
-                        </select>
-                      </label>
-                    </div>
-
-                    <div className="bm-live-preview-bar">
-                      <span className="bm-live-label">Xem trước:</span>
-                      <span className="bm-live-code">{sampleName1}</span>
-                      <span style={{ color: 'var(--text-muted)' }}>→</span>
-                      <span className="bm-live-code">{sampleNameLast}</span>
-                      {isDuplicateAlbum && (
-                        <span style={{ fontSize: 11, color: '#fbbf24', marginLeft: 'auto', fontWeight: 600 }}>
-                          Mã "{currentPrefixCode}" đã dùng — bấm ✨ để tăng số album
-                        </span>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })()}
+          {/* Single automatic naming syntax info */}
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 11.5,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <strong style={{ color: 'var(--text-primary)' }}>Quy tắc đặt tên tự động (duy nhất):</strong>{' '}
+            <code>DD-MM-YYYY-MÃ-STT.jpg</code> (ví dụ: <code>30-12-2026-K8F2M-01.jpg</code>). Tự động áp dụng khi mở Workspace và khi kéo thả sắp xếp trong Gallery — mã 5 ký tự riêng cho mỗi thư mục nên không bao giờ trùng giữa các Workspace.
+          </div>
 
           <div className="setting-row">
             <div className="setting-text">
@@ -451,6 +256,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               )}
             </div>
+          </div>
+
+          {/* Backup & Restore Workspace + Settings + Logs */}
+          <div className="bm-section">
+            <div className="bm-section-head">
+              <span>Sao lưu dữ liệu & Chẩn đoán lỗi</span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {onExportBackup && (
+                <button type="button" className="btn btn-sm" onClick={onExportBackup}>
+                  <FolderDown size={13} /> Sao lưu Workspace & Cấu hình
+                </button>
+              )}
+              {onImportBackup && (
+                <button type="button" className="btn btn-sm" onClick={onImportBackup}>
+                  <FolderUp size={13} /> Khôi phục từ file .json
+                </button>
+              )}
+              {onOpenLogsFolder && (
+                <button type="button" className="btn btn-sm" onClick={onOpenLogsFolder}>
+                  <FileText size={13} /> Mở thư mục log lỗi
+                </button>
+              )}
+              {onOpenOnboarding && (
+                <button type="button" className="btn btn-sm" onClick={onOpenOnboarding}>
+                  <Sparkles size={13} /> Xem hướng dẫn nhanh
+                </button>
+              )}
+            </div>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Cài đặt, mẫu chữ, quy tắc đặt tên và danh sách mã album được lưu bền vững tại <code>settings.json</code> (kèm bản <code>.bak</code>).
+            </span>
           </div>
         </div>
         <div className="modal-footer">

@@ -28,7 +28,7 @@ export const ApplyStyleModal: React.FC<ApplyStyleModalProps> = ({
 }) => {
   const [excludeBatch, setExcludeBatch] = useState(true);
   const [applyTypography, setApplyTypography] = useState(true);
-  const [applyPosition, setApplyPosition] = useState(false);
+  const [applyPosition, setApplyPosition] = useState(true);
   const [onlyDirty, setOnlyDirty] = useState(false);
 
   useEffect(() => {

@@ -35,7 +35,10 @@ import { EditHistoryEntry, ImageAdjustments, ImageTransform, TextAlign, TextLaye
 import { isBatchLayerId } from '../utils/batchCode';
 import { buildCssFilterString, isDefaultAdjustments, PHOTO_COLOR_PRESETS } from '../utils/colorPresets';
 import { CROP_ASPECT_PRESETS, getOutputDimensions, isDefaultTransform } from '../utils/imageTransform';
-import { QUICK_STYLE_PRESETS, StylePreset } from '../utils/defaults';
+import {
+  QUICK_STYLE_PRESETS,
+  StylePreset,
+} from '../utils/defaults';
 import { FontPicker } from './FontPicker';
 import { StraightenRuler } from './StraightenRuler';
 
@@ -245,6 +248,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [customPositions, setCustomPositions] = useState<CustomQuickPosition[]>(loadCustomQuickPositions);
   const [addingPos, setAddingPos] = useState(false);
   const [newPosName, setNewPosName] = useState('');
+  const [newPosX, setNewPosX] = useState('50');
+  const [newPosY, setNewPosY] = useState('85');
   const [editingPositions, setEditingPositions] = useState(false);
   const [renamingPosId, setRenamingPosId] = useState<string | null>(null);
   const [renamingPosDraft, setRenamingPosDraft] = useState('');
@@ -876,14 +881,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                   <span style={{ fontSize: 10, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', marginRight: 2 }}>
-                    {Math.round(l.x * 100)}%,{Math.round(l.y * 100)}%
+                    {Math.round(l.x * (outDims?.width || naturalWidth || 1000))}px,
+                    {Math.round(l.y * (outDims?.height || naturalHeight || 1200))}px
                   </span>
                   <button
                     type="button"
                     className={`tiny-btn ${addingPos ? 'is-active-tint' : ''}`}
                     title="Lưu vị trí hiện tại thành nút vị trí nhanh mới"
                     onClick={() => {
-                      setAddingPos((v) => !v);
+                      setAddingPos((v) => {
+                        const next = !v;
+                        if (next) {
+                          const rw = outDims?.width || naturalWidth || 1000;
+                          const rh = outDims?.height || naturalHeight || 1200;
+                          setNewPosX(String(Math.round(l.x * rw)));
+                          setNewPosY(String(Math.round(l.y * rh)));
+                        }
+                        return next;
+                      });
                       setNewPosName('');
                     }}
                   >
@@ -905,7 +920,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
 
               {addingPos && (
-                <div className="preset-add-row">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 6 }}>
                   <input
                     type="text"
                     className="input-text"
@@ -918,13 +933,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && newPosName.trim()) {
                         e.preventDefault();
+                        const rw = outDims?.width || naturalWidth || 1000;
+                        const rh = outDims?.height || naturalHeight || 1200;
+                        const px = Math.max(0, Math.min(1, (Number(newPosX) || 0) / rw));
+                        const py = Math.max(0, Math.min(1, (Number(newPosY) || 0) / rh));
                         persistCustomPositions([
                           ...customPositions,
                           {
                             id: `pos-${Date.now()}`,
                             label: newPosName.trim(),
-                            x: l.x,
-                            y: l.y,
+                            x: px,
+                            y: py,
                             align: l.align,
                           },
                         ]);
@@ -935,92 +954,220 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    style={{ height: 26, padding: '0 8px', fontSize: 11 }}
-                    disabled={!newPosName.trim()}
-                    onClick={() => {
-                      persistCustomPositions([
-                        ...customPositions,
-                        {
-                          id: `pos-${Date.now()}`,
-                          label: newPosName.trim(),
-                          x: l.x,
-                          y: l.y,
-                          align: l.align,
-                        },
-                      ]);
-                      setNewPosName('');
-                      setAddingPos(false);
-                    }}
-                  >
-                    Lưu
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--text-secondary)', flex: 1 }}>
+                      <span>X</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={outDims?.width || naturalWidth || 10000}
+                        className="input-text"
+                        style={{ height: 24, fontSize: 11, padding: '0 6px', width: '100%' }}
+                        value={newPosX}
+                        onChange={(e) => setNewPosX(e.target.value)}
+                      />
+                      <span>px</span>
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--text-secondary)', flex: 1 }}>
+                      <span>Y</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={outDims?.height || naturalHeight || 10000}
+                        className="input-text"
+                        style={{ height: 24, fontSize: 11, padding: '0 6px', width: '100%' }}
+                        value={newPosY}
+                        onChange={(e) => setNewPosY(e.target.value)}
+                      />
+                      <span>px</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      style={{ height: 24, padding: '0 10px', fontSize: 11, flexShrink: 0 }}
+                      disabled={!newPosName.trim()}
+                      onClick={() => {
+                        const rw = outDims?.width || naturalWidth || 1000;
+                        const rh = outDims?.height || naturalHeight || 1200;
+                        const px = Math.max(0, Math.min(1, (Number(newPosX) || 0) / rw));
+                        const py = Math.max(0, Math.min(1, (Number(newPosY) || 0) / rh));
+                        persistCustomPositions([
+                          ...customPositions,
+                          {
+                            id: `pos-${Date.now()}`,
+                            label: newPosName.trim(),
+                            x: px,
+                            y: py,
+                            align: l.align,
+                          },
+                        ]);
+                        setNewPosName('');
+                        setAddingPos(false);
+                      }}
+                    >
+                      Lưu
+                    </button>
+                  </div>
                 </div>
               )}
 
-              <div className="quick-pos-wrap">
-                <div className="quick-pos-grid" title="Chọn nhanh 9 vị trí trên ảnh">
-                  {ALIGN_POINTS.map((p) => {
-                    const isActive = Math.abs(l.x - p.x) < 0.04 && Math.abs(l.y - p.y) < 0.04;
-                    return (
+              {(() => {
+                const refH = outDims?.height || naturalHeight || 1200;
+                const clampY = (val: number) => Math.max(0.03, Math.min(0.97, val));
+                const top100Y = clampY(Math.min(0.45, 100 / refH));
+                const bot100Y = clampY(1 - 100 / refH);
+                const bot200Y = clampY(1 - 200 / refH);
+                const bot300Y = clampY(1 - 300 / refH);
+
+                const presets = [
+                  { id: 'top-100', label: 'Trên 100px', x: 0.5, y: top100Y, barY: '12%' },
+                  { id: 'center', label: 'Giữa ảnh', x: 0.5, y: 0.5, barY: '50%' },
+                  { id: 'bot-300', label: 'Dưới 300px', x: 0.5, y: bot300Y, barY: '69%' },
+                  { id: 'bot-200', label: 'Dưới 200px', x: 0.5, y: bot200Y, barY: '79%' },
+                  { id: 'bot-100', label: 'Dưới 100px', x: 0.5, y: bot100Y, barY: '89%' },
+                ];
+
+                return (
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'stretch' }}>
+                    {/* Mini skeleton photo preview showing live & clickable positions */}
+                    <div
+                      title="Xem trước vị trí chữ trên khung ảnh (bấm vào các vạch để đặt nhanh)"
+                      style={{
+                        position: 'relative',
+                        width: 92,
+                        minHeight: 132,
+                        flexShrink: 0,
+                        borderRadius: 8,
+                        background:
+                          'linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0.02) 100%)',
+                        border: '1px solid rgba(255,255,255,0.12)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {/* Center vertical guide line */}
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: '50%',
+                          top: 0,
+                          bottom: 0,
+                          width: 1,
+                          background: 'rgba(255,255,255,0.08)',
+                          transform: 'translateX(-0.5px)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                      {/* Subtle mountain/sun skeleton silhouette */}
+                      <div
+                        style={{
+                          position: 'absolute',
+                          top: '28%',
+                          left: '50%',
+                          transform: 'translateX(-50%)',
+                          width: 22,
+                          height: 22,
+                          borderRadius: 999,
+                          background: 'rgba(255,255,255,0.05)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+
+                      {/* Clickable preset bars on the skeleton */}
+                      {presets.map((p) => {
+                        const active = Math.abs(l.y - p.y) < 0.02 && Math.abs(l.x - 0.5) < 0.04;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            title={p.label}
+                            onClick={() =>
+                              onUpdateLayer(
+                                l.id,
+                                { x: p.x, y: p.y, align: 'center' },
+                                true,
+                                `Đặt vị trí: ${p.label}`
+                              )
+                            }
+                            style={{
+                              position: 'absolute',
+                              top: p.barY,
+                              left: '50%',
+                              transform: 'translate(-50%, -50%)',
+                              width: active ? '72%' : '56%',
+                              height: active ? 8 : 5,
+                              borderRadius: 999,
+                              border: 'none',
+                              padding: 0,
+                              cursor: 'pointer',
+                              background: active ? '#3b82f6' : 'rgba(255,255,255,0.22)',
+                              boxShadow: active ? '0 0 0 2px rgba(59,130,246,0.32)' : 'none',
+                              transition: 'all 120ms ease',
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+
+                    {/* Clean full-width buttons (zero truncated text) */}
+                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5, justifyContent: 'space-between' }}>
+                      {presets.map((p) => {
+                        const active = Math.abs(l.y - p.y) < 0.02 && Math.abs(l.x - 0.5) < 0.04;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`quick-pos-pill ${active ? 'is-active' : ''}`}
+                            style={{
+                              width: '100%',
+                              height: 23,
+                              padding: '0 8px',
+                              fontSize: 11,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                            }}
+                            onClick={() =>
+                              onUpdateLayer(
+                                l.id,
+                                { x: p.x, y: p.y, align: 'center' },
+                                true,
+                                `Đặt vị trí: ${p.label}`
+                              )
+                            }
+                          >
+                            <span>{p.label}</span>
+                            <span style={{ opacity: 0.65, fontSize: 10 }}>
+                              {Math.round(p.y * refH)}px
+                            </span>
+                          </button>
+                        );
+                      })}
                       <button
-                        key={p.label}
                         type="button"
-                        className={`quick-pos-btn ${isActive ? 'is-active' : ''}`}
-                        title={p.label}
+                        className={`quick-pos-pill ${Math.abs(l.x - 0.5) < 0.015 ? 'is-active' : ''}`}
+                        style={{
+                          width: '100%',
+                          height: 23,
+                          padding: '0 8px',
+                          fontSize: 11,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                        }}
                         onClick={() =>
-                          onUpdateLayer(l.id, { x: p.x, y: p.y, align: p.hAlign }, true, `Đặt vị trí: ${p.label}`)
+                          onUpdateLayer(l.id, { x: 0.5, align: 'center' }, true, 'Căn giữa ngang')
                         }
+                        title="Giữ nguyên vị trí Y hiện tại, chỉ căn giữa theo chiều ngang"
                       >
-                        <span className="quick-pos-glyph">{p.short}</span>
+                        <span>Căn giữa ngang</span>
+                        <span style={{ opacity: 0.65, fontSize: 10 }}>
+                          {Math.round(0.5 * (outDims?.width || naturalWidth || 1000))}px
+                        </span>
                       </button>
-                    );
-                  })}
-                </div>
-                <div className="quick-pos-chips">
-                  {(() => {
-                    const refH = outDims?.height || naturalHeight || 1200;
-                    const top100Y = Math.max(0.03, Math.min(0.45, 100 / refH));
-                    const bot100Y = Math.max(0.55, Math.min(0.97, 1 - 100 / refH));
-                    return (
-                      <>
-                        <button
-                          type="button"
-                          className={`quick-pos-pill ${Math.abs(l.y - top100Y) < 0.015 ? 'is-active' : ''}`}
-                          onClick={() => onUpdateLayer(l.id, { y: top100Y }, true, 'Cách trên 100px')}
-                          title="Căn mép trên cách 100px (khớp đường gióng ảnh)"
-                        >
-                          Trên 100px
-                        </button>
-                        <button
-                          type="button"
-                          className={`quick-pos-pill ${Math.abs(l.y - bot100Y) < 0.015 ? 'is-active' : ''}`}
-                          onClick={() => onUpdateLayer(l.id, { y: bot100Y }, true, 'Cách dưới 100px')}
-                          title="Căn mép dưới cách 100px (khớp đường gióng ảnh)"
-                        >
-                          Dưới 100px
-                        </button>
-                        <button
-                          type="button"
-                          className={`quick-pos-pill ${Math.abs(l.x - 0.5) < 0.015 ? 'is-active' : ''}`}
-                          onClick={() => onUpdateLayer(l.id, { x: 0.5, align: 'center' }, true, 'Căn giữa ngang')}
-                        >
-                          Giữa ngang
-                        </button>
-                        <button
-                          type="button"
-                          className={`quick-pos-pill ${Math.abs(l.y - 0.5) < 0.015 ? 'is-active' : ''}`}
-                          onClick={() => onUpdateLayer(l.id, { y: 0.5 }, true, 'Căn giữa dọc')}
-                        >
-                          Giữa dọc
-                        </button>
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {customPositions.length > 0 && (
                 <div className="quick-pos-custom-grid">
@@ -1073,7 +1220,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           title={
                             editingPositions
                               ? 'Bấm để đổi tên vị trí này'
-                              : `${cp.label} (X ${Math.round(cp.x * 100)}%, Y ${Math.round(cp.y * 100)}%)`
+                              : `${cp.label} (X ${Math.round(cp.x * (outDims?.width || naturalWidth || 1000))}px, Y ${Math.round(cp.y * (outDims?.height || naturalHeight || 1200))}px)`
                           }
                           onClick={() => {
                             if (editingPositions) {
@@ -1096,7 +1243,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             <button
                               type="button"
                               className="preset-mini-btn"
-                              title="Cập nhật toạ độ hiện tại cho vị trí này"
+                              title="Lưu toạ độ X/Y hiện tại cho vị trí này"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 persistCustomPositions(
@@ -1108,7 +1255,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                 );
                               }}
                             >
-                              <RefreshCw size={9} />
+                              <Save size={9} />
                             </button>
                             <button
                               type="button"

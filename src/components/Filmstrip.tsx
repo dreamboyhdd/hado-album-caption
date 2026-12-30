@@ -347,20 +347,10 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             className="filmstrip-sort-btn is-batch"
             onClick={onOpenBatchText}
             disabled={images.length === 0}
-            title="Thêm text / đánh mã sản phẩm & brand hàng loạt lên ảnh"
+            title="Đánh mã sản phẩm, brand & đóng dấu logo Watermark PNG hàng loạt"
           >
             <Tag size={12.5} />
             <span>Đánh mã / Brand</span>
-          </button>
-          <button
-            type="button"
-            className="filmstrip-sort-btn is-rename"
-            onClick={onOpenRenameModal}
-            disabled={images.length === 0}
-            title="Mở thiết lập quy tắc & đổi tên ảnh hàng loạt"
-          >
-            <FileSignature size={12.5} />
-            <span>Đổi tên ảnh</span>
           </button>
           <button
             type="button"

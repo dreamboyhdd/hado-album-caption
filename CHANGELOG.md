@@ -5,6 +5,41 @@ Khi phát hành phiên bản mới lên GitHub, đổi tên thành `## [X.Y.Z] -
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-30
+
+### Tính năng mới
+- **Bảo vệ dữ liệu chống mất điện đột ngột (`durableStorage.ts`):**
+  - Lưu ảnh crash-safe: ghi file tạm → gọi `fsync` bắt buộc xuống ổ cứng → kiểm tra magic header JPG/PNG/WEBP & trailer `ACSLAYR1` → `rename` có retry ngắn khi Windows khoá tạm (bỏ hoàn toàn fallback `copyFile` ghi đè không atomic).
+  - Lưu **mỗi Workspace thành 1 file riêng** (`userData/workspaces/<hash>.json`), tách riêng `previewThumbs`, có hàng đợi ghi (write mutex), bản `.bak` xoay vòng, tự khôi phục từ `.bak`/`.tmp` và cách ly file hỏng (`*.corrupt-<ts>.json`).
+  - **Bản nháp tự động (Auto-Draft):** tự động lưu metadata các ảnh `dirty` chưa bấm Lưu vào `userData/drafts/<albumHash>.json` và khôi phục nguyên vẹn từng layer text khi mở lại sau sự cố sập nguồn.
+  - **Journal rollback** cho thao tác đổi tên hàng loạt trong Gallery & quét phát hiện file rác `.acs-tmp-*` / ảnh 0 byte khi mở album.
+- **Lưu trữ cấu hình bền vững (`DurableSettingsStore`):** chuyển `settings`, `stylePresets` sang `userData/settings.json` kèm `.bak`.
+- **Sao lưu & Khôi phục Workspace/Cấu hình (`.json`):** xuất và nhập toàn bộ danh sách Workspace, Cài đặt & mẫu chữ nhanh chỉ với 1 click (ngay trên Home và trong Cài đặt).
+- **Đóng dấu Logo / Watermark PNG hàng loạt:** tích hợp ngay trong modal **Đánh mã / Brand** (hỗ trợ cả bản app Windows lẫn nền web).
+- **Xuất album tối ưu theo kênh bán hàng (`ExportModal`) & Pre-flight Check:**
+  - Chọn nhanh: *Bản gốc sửa lại được* (copy nguyên byte nếu không thay đổi), *Bản sạch nhẹ ~50% (bỏ `ACSLAYR1`)*, *Facebook / Zalo (1080px)*, *Shopee / TikTok (1200px)*, *HD (2048px)* + tuỳ chọn watermark & chất lượng nén.
+  - Kiểm tra nhanh trước khi xuất: phát hiện caption trùng lặp, dòng List Text còn sót chưa dùng và file ảnh hỏng / 0 byte.
+- **Hướng dẫn nhanh lần đầu mở app (`OnboardingModal`)** & **Thiết lập nhanh (`QuickSetupModal`)** ngay trên Home.
+- **Log chẩn đoán lỗi nội bộ (`DurableLogger`):** ghi xoay vòng tại `userData/logs/app.log` kèm nút **Mở thư mục log lỗi** trong Cài đặt.
+- **Khôi phục đường dẫn khi Workspace bị di chuyển / đổi tên:** bấm vào thẻ Workspace bị mất đường dẫn sẽ mở modal chọn lại thư mục mới và giữ nguyên `List Text`, vị trí đang làm dở & ảnh preview.
+
+### Cải tiến & Sửa lỗi
+- **Quy tắc đổi tên tự động duy nhất `DD-MM-YYYY-<MÃ>-<STT>.<ext>`:** tự động đổi tên khi mở Workspace và khi kéo thả sắp xếp trong Gallery (mã 5 ký tự riêng cho mỗi thư mục để không bao giờ trùng giữa các Workspace). Bỏ nút **Đổi tên ảnh** rời rạc.
+- **Trang Home / Workspace Hub:** bổ sung KPI (*Workspace, Tổng số ảnh, Ảnh đã sửa, Album đã sửa*), bộ lọc (*Tất cả / Đã có sửa / Chưa sửa*), custom dropdown sắp xếp dark theme, nút mở thư mục Explorer trên thẻ.
+- **Mở album trên app Windows (Electron):** chuyển sang `openFile` lọc `JPG/PNG/WEBP` để nhìn thấy đầy đủ ảnh & thumbnail trong thư mục khi chọn.
+- **Vị trí nhanh (mini skeleton + đơn vị `px`):** thay lưới 9 mũi tên bằng ảnh skeleton mini bấm trực tiếp (`Trên 100px`, `Giữa ảnh`, `Dưới 300px/200px/100px`, `Căn giữa ngang`), hỗ trợ nhập **`X/Y (px)`** khi tạo vị trí mới và nút **Lưu** ngay cạnh nút **Xoá**.
+- **Mẫu chữ nhanh (`hado:text-presets:v2`):** tinh gọn còn đúng 3 mẫu (**Trắng viền đen**, **Nền mờ tối**, **Nền mờ trắng**).
+- **Áp dụng style hàng loạt:** mặc định tích sẵn áp dụng vị trí `(X, Y)`.
+- **Thêm chữ (`+ Thêm chữ` / `T`):** ưu tiên kế thừa style từ lớp chữ chính đang chọn hoặc lớp cuối cùng trên ảnh hiện tại.
+- **Thanh trạng thái:** hiển thị **"X ảnh nháp chưa lưu • Lưu ngay"** kèm nút **Bật tự lưu** khi có ≥5 ảnh nháp.
+- **Sửa lỗi thumbnail Workspace trên nền web (`webFallback.ts`):** giữ nguyên `previewThumbs` cũ khi lưu metadata nhẹ.
+- **Tách dần `App.tsx` thành custom hooks:** bổ sung `src/hooks/useAutoDraft.ts` và `src/hooks/useWorkspaceSync.ts`.
+
+## [1.7.0] - 2026-12-27
+
+### Cải tiến
+- Đồng bộ hoá giao diện chỉnh sửa, quản lý quy tắc đánh mã & đặt tên album, cải thiện ổn định Filmstrip và tối ưu hiệu năng hiển thị.
+
 ## [1.5.0] - 2026-12-27
 
 ### Tính năng mới

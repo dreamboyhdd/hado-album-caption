@@ -1,4 +1,4 @@
-import { ImageAdjustments, ImageTransform, TextLayer } from '../types';
+import { ImageAdjustments, ImageTransform, TextLayer, WatermarkConfig } from '../types';
 import { hexToRgba } from './defaults';
 import { getOutputDimensions, renderTransformedPhoto } from './imageTransform';
 import { isWebPreviewMode, resolveWebImageUrl } from './webFallback';
@@ -323,6 +323,55 @@ export function hitTestLayer(
   return null;
 }
 
+export async function renderWatermarkToContext(
+  ctx: CanvasRenderingContext2D,
+  watermark: WatermarkConfig | null | undefined,
+  imgW: number,
+  imgH: number
+): Promise<void> {
+  if (!watermark || !watermark.enabled || !watermark.dataUrl) return;
+  try {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Không tải được ảnh logo watermark.'));
+      img.src = watermark.dataUrl;
+    });
+    const natW = img.naturalWidth || 1;
+    const natH = img.naturalHeight || 1;
+    const base = Math.min(imgW, imgH);
+    const targetMax = Math.max(16, base * Math.max(0.05, Math.min(0.6, watermark.sizeRatio || 0.16)));
+    const scale = targetMax / Math.max(natW, natH);
+    const w = Math.round(natW * scale);
+    const h = Math.round(natH * scale);
+    const margin = Math.round(base * Math.max(0, Math.min(0.18, watermark.marginRatio ?? 0.03)));
+
+    let x = imgW - w - margin;
+    let y = imgH - h - margin;
+    if (watermark.position === 'top-left') {
+      x = margin;
+      y = margin;
+    } else if (watermark.position === 'top-right') {
+      x = imgW - w - margin;
+      y = margin;
+    } else if (watermark.position === 'bottom-left') {
+      x = margin;
+      y = imgH - h - margin;
+    } else if (watermark.position === 'center') {
+      x = Math.round((imgW - w) / 2);
+      y = Math.round((imgH - h) / 2);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, watermark.opacity ?? 0.85));
+    ctx.drawImage(img, x, y, w, h);
+    ctx.restore();
+  } catch {
+    // skip broken watermark silently so image export still succeeds
+  }
+}
+
 export async function renderAndEncodeImage(
   filePath: string,
   ext: string,
@@ -330,7 +379,11 @@ export async function renderAndEncodeImage(
   layers: TextLayer[],
   jpegQuality: number,
   adjustments?: ImageAdjustments | null,
-  transform?: ImageTransform | null
+  transform?: ImageTransform | null,
+  options?: {
+    maxEdgePx?: number | null;
+    watermark?: WatermarkConfig | null;
+  }
 ): Promise<{ ok: true; data: Uint8Array; mimeType: string; width: number; height: number } | { ok: false; error: string }> {
   try {
     const raw = await window.electronAPI.readImageBytes(filePath, preferBackup);
@@ -363,13 +416,34 @@ export async function renderAndEncodeImage(
     }
 
     renderLayersToContext(ctx, layers, width, height);
+    await renderWatermarkToContext(ctx, options?.watermark, width, height);
+
+    let outCanvas = canvas;
+    let outW = width;
+    let outH = height;
+    const maxEdge = options?.maxEdgePx ?? null;
+    if (maxEdge && maxEdge >= 320 && Math.max(width, height) > maxEdge) {
+      const ratio = maxEdge / Math.max(width, height);
+      outW = Math.max(1, Math.round(width * ratio));
+      outH = Math.max(1, Math.round(height * ratio));
+      const resized = document.createElement('canvas');
+      resized.width = outW;
+      resized.height = outH;
+      const rctx = resized.getContext('2d');
+      if (rctx) {
+        rctx.imageSmoothingEnabled = true;
+        rctx.imageSmoothingQuality = 'high';
+        rctx.drawImage(canvas, 0, 0, outW, outH);
+        outCanvas = resized;
+      }
+    }
 
     const mimeType = getMimeTypeForExt(ext);
     const outBlob = await new Promise<Blob | null>((resolve) => {
       if (mimeType === 'image/png') {
-        canvas.toBlob(resolve, mimeType);
+        outCanvas.toBlob(resolve, mimeType);
       } else {
-        canvas.toBlob(resolve, mimeType, Math.max(0.5, Math.min(1, jpegQuality)));
+        outCanvas.toBlob(resolve, mimeType, Math.max(0.5, Math.min(1, jpegQuality)));
       }
     });
 
@@ -382,8 +456,8 @@ export async function renderAndEncodeImage(
       ok: true,
       data: new Uint8Array(arrayBuffer),
       mimeType,
-      width,
-      height,
+      width: outW,
+      height: outH,
     };
   } catch (err) {
     return {
